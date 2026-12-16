@@ -375,7 +375,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onPlayerError(error: PlaybackException) {
-        val httpError = generateSequence<Throwable?>(error) { it.cause }
+        val httpError = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
             .firstOrNull()
 
@@ -660,7 +660,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String) {
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
+        if (key == null) return
         when (key) {
             persistentQueueKey -> isPersistentQueueEnabled =
                 sharedPreferences.getBoolean(key, isPersistentQueueEnabled)
@@ -821,54 +822,57 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                         }
 
                         when (val status = body.playabilityStatus?.status) {
-                            "OK" -> body.streamingData?.highestQualityFormat?.let { format ->
-                                val url = format.url ?: throw PlayableFormatNotFoundException()
-                                val uri = url.toUri()
+                            "OK" -> {
+                                val streamingData = body.streamingData
+                                streamingData?.highestQualityFormat?.let { format ->
+                                    val url = format.url ?: throw PlayableFormatNotFoundException()
+                                    val uri = url.toUri()
 
-                                val mediaItem = runBlocking(Dispatchers.Main) {
-                                    player.findNextMediaItemById(videoId)
-                                }
+                                    val mediaItem = runBlocking(Dispatchers.Main) {
+                                        player.findNextMediaItemById(videoId)
+                                    }
 
-                                if (mediaItem?.mediaMetadata?.extras?.getString("durationText") == null) {
-                                    format.approxDurationMs?.div(1000)
-                                        ?.let(DateUtils::formatElapsedTime)?.removePrefix("0")
-                                        ?.let { durationText ->
-                                            mediaItem?.mediaMetadata?.extras?.putString(
-                                                "durationText",
-                                                durationText
+                                    if (mediaItem?.mediaMetadata?.extras?.getString("durationText") == null) {
+                                        format.approxDurationMs?.div(1000)
+                                            ?.let(DateUtils::formatElapsedTime)?.removePrefix("0")
+                                            ?.let { durationText ->
+                                                mediaItem?.mediaMetadata?.extras?.putString(
+                                                    "durationText",
+                                                    durationText
+                                                )
+                                                Database.updateDurationText(videoId, durationText)
+                                            }
+                                    }
+
+                                    query {
+                                        mediaItem?.let(Database::insert)
+
+                                        Database.insert(
+                                            it.vfsfitvnm.vimusic.models.Format(
+                                                songId = videoId,
+                                                itag = format.itag,
+                                                mimeType = format.mimeType,
+                                                bitrate = format.bitrate,
+                                                loudnessDb = body.playerConfig?.audioConfig?.normalizedLoudnessDb,
+                                                contentLength = format.contentLength,
+                                                lastModified = format.lastModified
                                             )
-                                            Database.updateDurationText(videoId, durationText)
-                                        }
-                                }
-
-                                query {
-                                    mediaItem?.let(Database::insert)
-
-                                    Database.insert(
-                                        it.vfsfitvnm.vimusic.models.Format(
-                                            songId = videoId,
-                                            itag = format.itag,
-                                            mimeType = format.mimeType,
-                                            bitrate = format.bitrate,
-                                            loudnessDb = body.playerConfig?.audioConfig?.normalizedLoudnessDb,
-                                            contentLength = format.contentLength,
-                                            lastModified = format.lastModified
                                         )
+                                    }
+
+                                    val expireAtMs = uri.getQueryParameter("expire")
+                                        ?.toLongOrNull()
+                                        ?.times(1000L)
+                                        ?: (System.currentTimeMillis() + (streamingData.expiresInSeconds ?: 21600L) * 1000L)
+
+                                    CachedStream(
+                                        uri = uri,
+                                        userAgent = body.resolvedUserAgent,
+                                        clientName = body.resolvedClientName,
+                                        expiresAtMs = expireAtMs - safetyMarginMs,
                                     )
-                                }
-
-                                val expireAtMs = uri.getQueryParameter("expire")
-                                    ?.toLongOrNull()
-                                    ?.times(1000L)
-                                    ?: (System.currentTimeMillis() + (body.streamingData.expiresInSeconds ?: 21600L) * 1000L)
-
-                                CachedStream(
-                                    uri = uri,
-                                    userAgent = body.resolvedUserAgent,
-                                    clientName = body.resolvedClientName,
-                                    expiresAtMs = expireAtMs - safetyMarginMs,
-                                )
-                            } ?: throw PlayableFormatNotFoundException()
+                                } ?: throw PlayableFormatNotFoundException()
+                            }
 
                             "UNPLAYABLE" -> throw UnplayableException()
                             "LOGIN_REQUIRED" -> throw LoginRequiredException()

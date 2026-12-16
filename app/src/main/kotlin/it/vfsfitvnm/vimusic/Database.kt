@@ -5,8 +5,10 @@ import android.content.Context
 import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE
 import android.os.Parcel
+import androidx.annotation.OptIn
 import androidx.core.database.getFloatOrNull
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
 import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Delete
@@ -639,6 +641,7 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
     }
 }
 
+@OptIn(UnstableApi::class)
 @TypeConverters
 object Converters {
     @TypeConverter
@@ -651,7 +654,7 @@ object Converters {
                 val bundle = parcel.readBundle(MediaItem::class.java.classLoader)
                 parcel.recycle()
 
-                bundle?.let(MediaItem.CREATOR::fromBundle)
+                bundle?.let(MediaItem::fromBundle)
             }.getOrNull()
         }
     }

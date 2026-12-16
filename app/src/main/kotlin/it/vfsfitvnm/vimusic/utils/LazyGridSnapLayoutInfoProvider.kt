@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastSumBy
+import kotlin.math.abs
 
 fun Density.calculateDistanceToDesiredSnapPosition(
     layoutInfo: LazyGridLayoutInfo,
@@ -40,7 +41,7 @@ fun SnapLayoutInfoProvider(
     // Single page snapping is the default
     override fun Density.calculateApproachOffset(initialVelocity: Float): Float = 0f
 
-    override fun Density.calculateSnappingOffsetBounds(): ClosedFloatingPointRange<Float> {
+    override fun Density.calculateSnappingOffset(currentVelocity: Float): Float {
         var lowerBoundOffset = Float.NEGATIVE_INFINITY
         var upperBoundOffset = Float.POSITIVE_INFINITY
 
@@ -59,10 +60,20 @@ fun SnapLayoutInfoProvider(
             }
         }
 
-        return lowerBoundOffset.rangeTo(upperBoundOffset)
+        val finalDistance = when {
+            currentVelocity > 0f && upperBoundOffset != Float.POSITIVE_INFINITY -> upperBoundOffset
+            currentVelocity < 0f && lowerBoundOffset != Float.NEGATIVE_INFINITY -> lowerBoundOffset
+            else -> {
+                val lower = if (lowerBoundOffset == Float.NEGATIVE_INFINITY) Float.MAX_VALUE else abs(lowerBoundOffset)
+                val upper = if (upperBoundOffset == Float.POSITIVE_INFINITY) Float.MAX_VALUE else abs(upperBoundOffset)
+                if (lower < upper) lowerBoundOffset else upperBoundOffset
+            }
+        }
+
+        return if (finalDistance.isFinite()) finalDistance else 0f
     }
 
-    override fun Density.snapStepSize(): Float = with(layoutInfo) {
+    override fun Density.calculateSnapStepSize(): Float = with(layoutInfo) {
         if (visibleItemsInfo.isNotEmpty()) {
             visibleItemsInfo.fastSumBy { it.size.width } / visibleItemsInfo.size.toFloat()
         } else {

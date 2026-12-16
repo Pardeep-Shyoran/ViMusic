@@ -1,7 +1,7 @@
 package it.vfsfitvnm.vimusic.ui.screens.player
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.SizeTransform
@@ -49,6 +49,7 @@ import it.vfsfitvnm.vimusic.utils.thumbnail
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
 
+@OptIn(UnstableApi::class)
 @ExperimentalAnimationApi
 @Composable
 fun Thumbnail(
@@ -96,7 +97,11 @@ fun Thumbnail(
         transitionSpec = {
             val duration = 500
             val slideDirection =
-                if (targetState.firstPeriodIndex > initialState.firstPeriodIndex) AnimatedContentScope.SlideDirection.Left else AnimatedContentScope.SlideDirection.Right
+                if (targetState.firstPeriodIndex > initialState.firstPeriodIndex) {
+                    AnimatedContentTransitionScope.SlideDirection.Left
+                } else {
+                    AnimatedContentTransitionScope.SlideDirection.Right
+                }
 
             ContentTransform(
                 targetContentEnter = slideIntoContainer(
@@ -158,11 +163,12 @@ fun Thumbnail(
                 onDismiss = { onShowStatsForNerds(false) }
             )
 
-            @OptIn(UnstableApi::class)
             PlaybackError(
                 isDisplayed = error != null,
                 messageProvider = {
-                    val causes = generateSequence<Throwable?>(error) { it.cause }.toList()
+                    val causes = error?.let {
+                        generateSequence<Throwable>(it) { t -> t.cause }.toList()
+                    }.orEmpty()
                     when {
                         causes.any { it is UnresolvedAddressException || it is UnknownHostException } ->
                             "A network error has occurred"
