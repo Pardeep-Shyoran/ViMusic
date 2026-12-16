@@ -140,10 +140,24 @@ fun dynamicColorPaletteOf(hsl: FloatArray, isDark: Boolean): ColorPalette {
 }
 
 inline val ColorPalette.collapsedPlayerProgressBar: Color
-    get() = if (this === DefaultDarkColorPalette || this === DefaultLightColorPalette || this === PureBlackColorPalette) {
-        text
+    get() = if (this === PureBlackColorPalette) {
+        Color(0xFF1A1A1A)
     } else {
-        accent
+        background2
+    }
+
+inline val ColorPalette.elevatedBackground2: Color
+    get() = if (this === PureBlackColorPalette) {
+        Color(0xFF1A1A1A)
+    } else {
+        background2
+    }
+
+inline val ColorPalette.elevatedPlayerBarSurface: Color
+    get() = if (this === PureBlackColorPalette) {
+        Color(0xFF242424)
+    } else {
+        background1
     }
 
 inline val ColorPalette.favoritesIcon: Color

@@ -3,6 +3,7 @@ package it.vfsfitvnm.vimusic.utils
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SnapshotMutationPolicy
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,14 @@ const val homeScreenTabIndexKey = "homeScreenTabIndex"
 const val searchResultScreenTabIndexKey = "searchResultScreenTabIndex"
 const val artistScreenTabIndexKey = "artistScreenTabIndex"
 const val pauseSearchHistoryKey = "pauseSearchHistory"
+const val playerLayoutKey = "playerLayout"
+const val seekBarStyleKey = "seekBarStyle"
+const val wavySeekBarQualityKey = "wavySeekBarQuality"
+const val showLikeKey = "showLike"
+const val showRemainingKey = "showRemaining"
+const val isShowingPrevButtonCollapsedKey = "isShowingPrevButtonCollapsed"
+const val horizontalSwipeToCloseKey = "horizontalSwipeToClose"
+const val horizontalSwipeToRemoveItemKey = "horizontalSwipeToRemoveItem"
 
 inline fun <reified T : Enum<T>> SharedPreferences.getEnum(
     key: String,
@@ -63,41 +72,113 @@ val Context.preferences: SharedPreferences
 @Composable
 fun rememberPreference(key: String, defaultValue: Boolean): MutableState<Boolean> {
     val context = LocalContext.current
-    return remember {
+    val state = remember(context, key) {
         mutableStatePreferenceOf(context.preferences.getBoolean(key, defaultValue)) {
             context.preferences.edit { putBoolean(key, it) }
         }
     }
+
+    DisposableEffect(context, key) {
+        val preferences = context.preferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
+            if (changedKey == key || changedKey == null) {
+                val updated = prefs.getBoolean(key, defaultValue)
+                if (state.value != updated) state.value = updated
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        val current = preferences.getBoolean(key, defaultValue)
+        if (state.value != current) state.value = current
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    return state
 }
 
 @Composable
 fun rememberPreference(key: String, defaultValue: Int): MutableState<Int> {
     val context = LocalContext.current
-    return remember {
+    val state = remember(context, key) {
         mutableStatePreferenceOf(context.preferences.getInt(key, defaultValue)) {
             context.preferences.edit { putInt(key, it) }
         }
     }
+
+    DisposableEffect(context, key) {
+        val preferences = context.preferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
+            if (changedKey == key || changedKey == null) {
+                val updated = prefs.getInt(key, defaultValue)
+                if (state.value != updated) state.value = updated
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        val current = preferences.getInt(key, defaultValue)
+        if (state.value != current) state.value = current
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    return state
 }
 
 @Composable
 fun rememberPreference(key: String, defaultValue: String): MutableState<String> {
     val context = LocalContext.current
-    return remember {
+    val state = remember(context, key) {
         mutableStatePreferenceOf(context.preferences.getString(key, null) ?: defaultValue) {
             context.preferences.edit { putString(key, it) }
         }
     }
+
+    DisposableEffect(context, key) {
+        val preferences = context.preferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
+            if (changedKey == key || changedKey == null) {
+                val updated = prefs.getString(key, null) ?: defaultValue
+                if (state.value != updated) state.value = updated
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        val current = preferences.getString(key, null) ?: defaultValue
+        if (state.value != current) state.value = current
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    return state
 }
 
 @Composable
 inline fun <reified T : Enum<T>> rememberPreference(key: String, defaultValue: T): MutableState<T> {
     val context = LocalContext.current
-    return remember {
+    val state = remember(context, key) {
         mutableStatePreferenceOf(context.preferences.getEnum(key, defaultValue)) {
             context.preferences.edit { putEnum(key, it) }
         }
     }
+
+    DisposableEffect(context, key) {
+        val preferences = context.preferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
+            if (changedKey == key || changedKey == null) {
+                val updated = prefs.getEnum(key, defaultValue)
+                if (state.value != updated) state.value = updated
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        val current = preferences.getEnum(key, defaultValue)
+        if (state.value != current) state.value = current
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    return state
 }
 
 inline fun <T> mutableStatePreferenceOf(

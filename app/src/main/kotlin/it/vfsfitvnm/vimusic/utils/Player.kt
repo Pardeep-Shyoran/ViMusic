@@ -54,9 +54,11 @@ fun Player.forcePlayAtIndex(mediaItems: List<MediaItem>, mediaItemIndex: Int) {
 fun Player.forcePlayFromBeginning(mediaItems: List<MediaItem>) =
     forcePlayAtIndex(mediaItems, 0)
 
-fun Player.forceSeekToPrevious() {
-    if (hasPreviousMediaItem() || currentPosition > maxSeekToPreviousPosition) {
+fun Player.forceSeekToPrevious(seekToStart: Boolean = true) {
+    if (seekToStart && currentPosition > maxSeekToPreviousPosition) {
         seekToPrevious()
+    } else if (hasPreviousMediaItem()) {
+        seekToPreviousMediaItem()
     } else if (mediaItemCount > 0) {
         seekTo(mediaItemCount - 1, C.TIME_UNSET)
     }

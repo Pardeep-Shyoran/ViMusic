@@ -166,6 +166,13 @@ class BottomSheetState(
         }
     }
 
+    fun dismissSoft() {
+        onAnchorChanged(dismissedAnchor)
+        coroutineScope.launch {
+            animatable.animateTo(animatable.lowerBound!!, tween(300))
+        }
+    }
+
     fun snapTo(value: Dp) {
         coroutineScope.launch {
             animatable.snapTo(value)
