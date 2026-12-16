@@ -1,11 +1,7 @@
 package it.vfsfitvnm.vimusic.ui.screens.player
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.ExperimentalAnimationApi
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
@@ -15,10 +11,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -29,15 +27,19 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,8 +48,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -58,30 +62,48 @@ import it.vfsfitvnm.compose.reordering.animateItemPlacement
 import it.vfsfitvnm.compose.reordering.draggedItem
 import it.vfsfitvnm.compose.reordering.rememberReorderingState
 import it.vfsfitvnm.compose.reordering.reorder
+import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
+import it.vfsfitvnm.vimusic.enums.PlaylistSortBy
+import it.vfsfitvnm.vimusic.enums.SortOrder
+import it.vfsfitvnm.vimusic.models.Playlist
+import it.vfsfitvnm.vimusic.models.SongPlaylistMap
+import it.vfsfitvnm.vimusic.transaction
 import it.vfsfitvnm.vimusic.ui.components.BottomSheet
 import it.vfsfitvnm.vimusic.ui.components.BottomSheetState
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.MusicBars
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
+import it.vfsfitvnm.vimusic.ui.components.themed.Menu
+import it.vfsfitvnm.vimusic.ui.components.themed.MenuEntry
 import it.vfsfitvnm.vimusic.ui.components.themed.QueuedMediaItemMenu
+import it.vfsfitvnm.vimusic.ui.components.themed.SecondaryTextButton
+import it.vfsfitvnm.vimusic.ui.components.themed.TextFieldDialog
+import it.vfsfitvnm.vimusic.ui.components.themed.TextToggle
 import it.vfsfitvnm.vimusic.ui.items.SongItem
 import it.vfsfitvnm.vimusic.ui.items.SongItemPlaceholder
+import it.vfsfitvnm.vimusic.ui.modifiers.swipeToClose
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
+import it.vfsfitvnm.vimusic.ui.styling.elevatedBackground2
+import it.vfsfitvnm.vimusic.ui.styling.elevatedPlayerBarSurface
 import it.vfsfitvnm.vimusic.ui.styling.onOverlay
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.DisposableListener
+import it.vfsfitvnm.vimusic.utils.horizontalSwipeToRemoveItemKey
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.shuffleQueue
 import it.vfsfitvnm.vimusic.utils.smoothScrollToTop
 import it.vfsfitvnm.vimusic.utils.windows
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
@@ -89,8 +111,13 @@ import kotlinx.coroutines.launch
 fun Queue(
     backgroundColorProvider: () -> Color,
     layoutState: BottomSheetState,
+    beforeContent: @Composable RowScope.() -> Unit,
+    afterContent: @Composable RowScope.() -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
+    shape: Shape = RoundedCornerShape(
+        topStart = 12.dp,
+        topEnd = 12.dp
+    ),
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
 
@@ -103,22 +130,29 @@ fun Queue(
         state = layoutState,
         modifier = modifier,
         collapsedContent = {
-            Box(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier
+                    .clip(shape)
                     .drawBehind { drawRect(backgroundColorProvider()) }
                     .fillMaxSize()
                     .padding(horizontalBottomPaddingValues)
             ) {
+                Spacer(modifier = Modifier.width(4.dp))
+                beforeContent()
+                Spacer(modifier = Modifier.weight(1f))
+
                 Image(
                     painter = painterResource(R.drawable.playlist),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(colorPalette.text),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(18.dp)
+                    modifier = Modifier.size(18.dp)
                 )
 
-                content()
+                Spacer(modifier = Modifier.weight(1f))
+                afterContent()
+                Spacer(modifier = Modifier.width(4.dp))
             }
         }
     ) {
@@ -129,6 +163,7 @@ fun Queue(
         val player = binder.player
 
         var queueLoopEnabled by rememberPreference(queueLoopEnabledKey, defaultValue = true)
+        val horizontalSwipeToRemoveItem by rememberPreference(horizontalSwipeToRemoveItemKey, defaultValue = false)
 
         val menuState = LocalMenuState.current
 
@@ -184,6 +219,7 @@ fun Queue(
         Column {
             Box(
                 modifier = Modifier
+                    .clip(shape)
                     .background(colorPalette.background1)
                     .weight(1f)
             ) {
@@ -283,6 +319,20 @@ fun Queue(
                                     reorderingState = reorderingState,
                                     index = window.firstPeriodIndex
                                 )
+                                .background(colorPalette.background1)
+                                .let {
+                                    if (horizontalSwipeToRemoveItem && !isPlayingThisMediaItem) {
+                                        it.swipeToClose(
+                                            key = windows,
+                                            delay = 100.milliseconds,
+                                            requireUnconsumed = true
+                                        ) {
+                                            player.removeMediaItem(window.firstPeriodIndex)
+                                        }
+                                    } else {
+                                        it
+                                    }
+                                }
                         )
                     }
 
@@ -324,22 +374,18 @@ fun Queue(
             Box(
                 modifier = Modifier
                     .clickable(onClick = layoutState::collapseSoft)
-                    .background(colorPalette.background2)
+                    .background(colorPalette.elevatedBackground2)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(horizontalBottomPaddingValues)
                     .height(64.dp)
             ) {
-                BasicText(
-                    text = "${windows.size} songs",
-                    style = typography.xxs.medium,
-                    modifier = Modifier
-                        .background(
-                            color = colorPalette.background1,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        .align(Alignment.CenterStart)
-                        .padding(all = 8.dp)
+                TextToggle(
+                    state = queueLoopEnabled,
+                    toggleState = { queueLoopEnabled = !queueLoopEnabled },
+                    name = "Queue loop",
+                    backgroundColor = colorPalette.elevatedPlayerBarSurface,
+                    modifier = Modifier.align(Alignment.CenterStart)
                 )
 
                 Image(
@@ -351,37 +397,111 @@ fun Queue(
                         .size(18.dp)
                 )
 
-                Row(
+                BasicText(
+                    text = "${windows.size} songs",
+                    style = typography.xxs.medium,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { queueLoopEnabled = !queueLoopEnabled }
-                        .background(colorPalette.background1)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
                         .align(Alignment.CenterEnd)
-                        .animateContentSize()
-                ) {
-                    BasicText(
-                        text = "Queue loop ",
-                        style = typography.xxs.medium,
-                    )
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            val mediaItems = windows.map { it.mediaItem }
 
-                    AnimatedContent(
-                        targetState = queueLoopEnabled,
-                        transitionSpec = {
-                            val slideDirection = if (targetState) AnimatedContentTransitionScope.SlideDirection.Up else AnimatedContentTransitionScope.SlideDirection.Down
+                            fun addToPlaylist(playlist: Playlist, index: Int) {
+                                transaction {
+                                    val playlistId =
+                                        Database.insert(playlist).takeIf { it != -1L } ?: playlist.id
+                                    mediaItems.forEach { Database.insert(it) }
+                                    Database.insertSongPlaylistMaps(
+                                        mediaItems.mapIndexed { offset, mediaItem ->
+                                            SongPlaylistMap(
+                                                songId = mediaItem.mediaId,
+                                                playlistId = playlistId,
+                                                position = index + offset
+                                            )
+                                        }
+                                    )
+                                }
+                            }
 
-                            ContentTransform(
-                                targetContentEnter = slideIntoContainer(slideDirection) + fadeIn(),
-                                initialContentExit = slideOutOfContainer(slideDirection) + fadeOut(),
-                            )
+                            menuState.display {
+                                var isCreatingNewPlaylist by rememberSaveable {
+                                    mutableStateOf(false)
+                                }
+
+                                val playlistPreviews by remember {
+                                    Database.playlistPreviews(
+                                        sortBy = PlaylistSortBy.DateAdded,
+                                        sortOrder = SortOrder.Descending
+                                    )
+                                }.collectAsState(initial = null, context = Dispatchers.IO)
+
+                                LaunchedEffect(playlistPreviews == null) {
+                                    if (playlistPreviews?.isEmpty() == true) {
+                                        isCreatingNewPlaylist = true
+                                    }
+                                }
+
+                                if (isCreatingNewPlaylist) {
+                                    TextFieldDialog(
+                                        hintText = "Enter the playlist name",
+                                        onDismiss = { isCreatingNewPlaylist = false },
+                                        onDone = { text ->
+                                            menuState.hide()
+                                            addToPlaylist(Playlist(name = text), 0)
+                                        }
+                                    )
+                                }
+
+                                Menu {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .padding(horizontal = 24.dp, vertical = 8.dp)
+                                            .fillMaxWidth()
+                                    ) {
+                                        BasicText(
+                                            text = "Add queue to playlist",
+                                            style = typography.m.semiBold,
+                                            overflow = TextOverflow.Ellipsis,
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(weight = 2f, fill = false)
+                                        )
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        SecondaryTextButton(
+                                            text = "New playlist",
+                                            onClick = { isCreatingNewPlaylist = true },
+                                            alternative = true,
+                                            modifier = Modifier.weight(weight = 1f, fill = false)
+                                        )
+                                    }
+
+                                    if (playlistPreviews?.isEmpty() == true) {
+                                        Spacer(modifier = Modifier.height(160.dp))
+                                    }
+
+                                    playlistPreviews?.forEach { playlistPreview ->
+                                        MenuEntry(
+                                            icon = R.drawable.playlist,
+                                            text = playlistPreview.playlist.name,
+                                            secondaryText = "${playlistPreview.songCount} songs",
+                                            onClick = {
+                                                menuState.hide()
+                                                addToPlaylist(
+                                                    playlistPreview.playlist,
+                                                    playlistPreview.songCount
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    ) {
-                        BasicText(
-                            text = if (it) "on" else "off",
-                            style = typography.xxs.medium,
-                        )
-                    }
-                }
+                        .background(colorPalette.elevatedPlayerBarSurface)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
         }
     }

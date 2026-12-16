@@ -5,9 +5,16 @@ import android.content.Intent
 import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +32,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
@@ -38,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,8 +61,12 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.compose.routing.OnGlobalRoute
+import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
+import it.vfsfitvnm.vimusic.enums.PlayerLayout
+import it.vfsfitvnm.vimusic.models.Song
+import it.vfsfitvnm.vimusic.query
 import it.vfsfitvnm.vimusic.service.PlayerService
 import it.vfsfitvnm.vimusic.ui.components.BottomSheet
 import it.vfsfitvnm.vimusic.ui.components.BottomSheetState
@@ -57,20 +74,29 @@ import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.rememberBottomSheetState
 import it.vfsfitvnm.vimusic.ui.components.themed.BaseMediaItemMenu
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
+import it.vfsfitvnm.vimusic.ui.modifiers.onSwipe
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.collapsedPlayerProgressBar
+import it.vfsfitvnm.vimusic.ui.styling.elevatedBackground2
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.DisposableListener
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
+import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.utils.horizontalSwipeToCloseKey
 import it.vfsfitvnm.vimusic.utils.isLandscape
+import it.vfsfitvnm.vimusic.utils.isShowingPrevButtonCollapsedKey
+import it.vfsfitvnm.vimusic.utils.playerLayoutKey
 import it.vfsfitvnm.vimusic.utils.positionAndDurationState
+import it.vfsfitvnm.vimusic.utils.rememberPreference
 import it.vfsfitvnm.vimusic.utils.seamlessPlay
 import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.vimusic.utils.toast
+import it.vfsfitvnm.vimusic.utils.trackLoopEnabledKey
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.absoluteValue
 
 @ExperimentalFoundationApi
@@ -79,6 +105,10 @@ import kotlin.math.absoluteValue
 fun Player(
     layoutState: BottomSheetState,
     modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(
+        topStart = 12.dp,
+        topEnd = 12.dp
+    )
 ) {
     val menuState = LocalMenuState.current
 
@@ -86,6 +116,11 @@ fun Player(
     val binder = LocalPlayerServiceBinder.current
 
     binder?.player ?: return
+
+    val playerLayout by rememberPreference(playerLayoutKey, PlayerLayout.New)
+    var trackLoopEnabled by rememberPreference(trackLoopEnabledKey, false)
+    val isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
+    val horizontalSwipeToClose by rememberPreference(horizontalSwipeToCloseKey, false)
 
     var nullableMediaItem by remember {
         mutableStateOf(binder.player.currentMediaItem, neverEqualPolicy())
@@ -113,6 +148,28 @@ fun Player(
 
     val mediaItem = nullableMediaItem ?: return
 
+    var likedAt by remember(mediaItem.mediaId) {
+        mutableStateOf<Long?>(null)
+    }
+
+    LaunchedEffect(mediaItem.mediaId) {
+        Database.likedAt(mediaItem.mediaId).distinctUntilChanged().collect { likedAt = it }
+    }
+
+    val toggleLike: () -> Unit = {
+        val currentMediaItem = binder.player.currentMediaItem
+        val targetLikedAt = if (likedAt == null) System.currentTimeMillis() else null
+        query {
+            if (Database.like(mediaItem.mediaId, targetLikedAt) == 0) {
+                currentMediaItem
+                    ?.takeIf { it.mediaId == mediaItem.mediaId }
+                    ?.let {
+                        Database.insert(it, Song::toggleLike)
+                    }
+            }
+        }
+    }
+
     val positionAndDuration by binder.player.positionAndDurationState()
 
     val windowInsets = WindowInsets.systemBars
@@ -121,7 +178,7 @@ fun Player(
         .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom).asPaddingValues()
 
     OnGlobalRoute {
-        layoutState.collapseSoft()
+        if (layoutState.isExpanded) layoutState.collapseSoft()
     }
 
     BottomSheet(
@@ -136,20 +193,40 @@ fun Player(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier
-                    .background(colorPalette.background1)
+                    .let {
+                        if (horizontalSwipeToClose) {
+                            it.onSwipe(
+                                animateOffset = true,
+                                onSwipeOut = { animationJob ->
+                                    animationJob.join()
+                                    binder.stopRadio()
+                                    binder.player.clearMediaItems()
+                                    layoutState.dismissSoft()
+                                }
+                            )
+                        } else {
+                            it
+                        }
+                    }
                     .fillMaxSize()
-                    .padding(horizontalBottomPaddingValues)
+                    .clip(shape)
+                    .background(colorPalette.background1)
                     .drawBehind {
-                        val progress =
-                            positionAndDuration.first.toFloat() / positionAndDuration.second.absoluteValue
+                        val width = (size.width * (positionAndDuration.first.toFloat() / positionAndDuration.second.absoluteValue))
+                            .takeIf { it.isFinite() }
+                            ?.coerceIn(0f, size.width)
+                            ?: 0f
 
-                        drawLine(
+                        drawRect(
                             color = colorPalette.collapsedPlayerProgressBar,
-                            start = Offset(x = 0f, y = 1.dp.toPx()),
-                            end = Offset(x = size.width * progress, y = 1.dp.toPx()),
-                            strokeWidth = 2.dp.toPx()
+                            topLeft = Offset.Zero,
+                            size = Size(
+                                width = width,
+                                height = size.height
+                            )
                         )
                     }
+                    .padding(horizontalBottomPaddingValues)
             ) {
                 Spacer(
                     modifier = Modifier
@@ -177,18 +254,30 @@ fun Player(
                         .height(Dimensions.collapsedPlayer)
                         .weight(1f)
                 ) {
-                    BasicText(
-                        text = mediaItem.mediaMetadata.title?.toString() ?: "",
-                        style = typography.xs.semiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    BasicText(
-                        text = mediaItem.mediaMetadata.artist?.toString() ?: "",
-                        style = typography.xs.semiBold.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    AnimatedContent(
+                        targetState = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                        label = "",
+                        transitionSpec = { fadeIn() togetherWith fadeOut() }
+                    ) { text ->
+                        BasicText(
+                            text = text,
+                            style = typography.xs.semiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+                        label = "",
+                        transitionSpec = { fadeIn() togetherWith fadeOut() }
+                    ) { text ->
+                        BasicText(
+                            text = text,
+                            style = typography.xs.semiBold.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Spacer(
@@ -202,23 +291,44 @@ fun Player(
                     modifier = Modifier
                         .height(Dimensions.collapsedPlayer)
                 ) {
-                    IconButton(
-                        icon = if (shouldBePlaying) R.drawable.pause else R.drawable.play,
-                        color = colorPalette.text,
-                        onClick = {
-                            if (shouldBePlaying) {
-                                binder.player.pause()
-                            } else {
-                                if (binder.player.playbackState == Player.STATE_IDLE) {
-                                    binder.player.prepare()
-                                }
-                                binder.player.play()
-                            }
-                        },
+                    AnimatedVisibility(visible = isShowingPrevButtonCollapsed) {
+                        IconButton(
+                            icon = R.drawable.play_skip_back,
+                            color = colorPalette.text,
+                            onClick = { binder.player.forceSeekToPrevious() },
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp, vertical = 8.dp)
+                                .size(20.dp)
+                        )
+                    }
+
+                    Box(
                         modifier = Modifier
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                            .size(20.dp)
-                    )
+                            .clip(CircleShape)
+                            .clickable(
+                                onClick = {
+                                    if (shouldBePlaying) {
+                                        binder.player.pause()
+                                    } else {
+                                        if (binder.player.playbackState == Player.STATE_IDLE) {
+                                            binder.player.prepare()
+                                        }
+                                        binder.player.play()
+                                    }
+                                },
+                                indication = rememberRipple(bounded = false),
+                                interactionSource = remember { MutableInteractionSource() }
+                            )
+                    ) {
+                        AnimatedPlayPauseButton(
+                            playing = shouldBePlaying,
+                            color = colorPalette.text,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 4.dp, vertical = 8.dp)
+                                .size(23.dp)
+                        )
+                    }
 
                     IconButton(
                         icon = R.drawable.play_skip_forward,
@@ -251,7 +361,13 @@ fun Player(
         )
 
         val containerModifier = Modifier
-            .background(colorPalette.background1)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    0.5f to colorPalette.background1,
+                    1f to colorPalette.background0
+                )
+            )
             .padding(
                 windowInsets
                     .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
@@ -265,6 +381,7 @@ fun Player(
                 onShowLyrics = { isShowingLyrics = it },
                 isShowingStatsForNerds = isShowingStatsForNerds,
                 onShowStatsForNerds = { isShowingStatsForNerds = it },
+                onDoubleTapLike = { if (likedAt == null) toggleLike() },
                 modifier = modifier
                     .nestedScroll(layoutState.preUpPostDownNestedScrollConnection)
             )
@@ -278,6 +395,8 @@ fun Player(
                 shouldBePlaying = shouldBePlaying,
                 position = positionAndDuration.first,
                 duration = positionAndDuration.second,
+                likedAt = likedAt,
+                onToggleLike = toggleLike,
                 modifier = modifier
             )
         }
@@ -333,42 +452,42 @@ fun Player(
             }
         }
 
-
         Queue(
             layoutState = playerBottomSheetState,
-            content = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(horizontal = 8.dp)
-                        .fillMaxHeight()
-                ) {
+            shape = shape,
+            backgroundColorProvider = { colorPalette.elevatedBackground2 },
+            beforeContent = {
+                if (playerLayout == PlayerLayout.New) {
                     IconButton(
-                        icon = R.drawable.ellipsis_horizontal,
-                        color = colorPalette.text,
-                        onClick = {
-                            menuState.display {
-                                PlayerMenu(
-                                    onDismiss = menuState::hide,
-                                    mediaItem = mediaItem,
-                                    binder = binder
-                                )
-                            }
-                        },
+                        icon = R.drawable.infinite,
+                        color = if (trackLoopEnabled) colorPalette.text else colorPalette.textDisabled,
+                        onClick = { trackLoopEnabled = !trackLoopEnabled },
                         modifier = Modifier
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .padding(vertical = 8.dp)
                             .size(20.dp)
                     )
-
-                    Spacer(
-                        modifier = Modifier
-                            .width(4.dp)
-                    )
+                } else {
+                    Spacer(modifier = Modifier.width(20.dp))
                 }
             },
-            backgroundColorProvider = { colorPalette.background2 },
+            afterContent = {
+                IconButton(
+                    icon = R.drawable.ellipsis_horizontal,
+                    color = colorPalette.text,
+                    onClick = {
+                        menuState.display {
+                            PlayerMenu(
+                                onDismiss = menuState::hide,
+                                mediaItem = mediaItem,
+                                binder = binder
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .size(20.dp)
+                )
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
         )

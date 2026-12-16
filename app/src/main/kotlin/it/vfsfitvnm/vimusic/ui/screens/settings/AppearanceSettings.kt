@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,17 +22,27 @@ import androidx.compose.ui.unit.dp
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.enums.ColorPaletteMode
 import it.vfsfitvnm.vimusic.enums.ColorPaletteName
+import it.vfsfitvnm.vimusic.enums.PlayerLayout
+import it.vfsfitvnm.vimusic.enums.SeekBarStyle
 import it.vfsfitvnm.vimusic.enums.ThumbnailRoundness
+import it.vfsfitvnm.vimusic.enums.WavySeekBarQuality
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.applyFontPaddingKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteModeKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteNameKey
+import it.vfsfitvnm.vimusic.utils.horizontalSwipeToCloseKey
+import it.vfsfitvnm.vimusic.utils.horizontalSwipeToRemoveItemKey
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid13
+import it.vfsfitvnm.vimusic.utils.isShowingPrevButtonCollapsedKey
 import it.vfsfitvnm.vimusic.utils.isShowingThumbnailInLockscreenKey
+import it.vfsfitvnm.vimusic.utils.playerLayoutKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import it.vfsfitvnm.vimusic.utils.seekBarStyleKey
+import it.vfsfitvnm.vimusic.utils.showLikeKey
 import it.vfsfitvnm.vimusic.utils.thumbnailRoundnessKey
 import it.vfsfitvnm.vimusic.utils.useSystemFontKey
+import it.vfsfitvnm.vimusic.utils.wavySeekBarQualityKey
 
 @ExperimentalAnimationApi
 @Composable
@@ -50,6 +61,13 @@ fun AppearanceSettings() {
         isShowingThumbnailInLockscreenKey,
         false
     )
+    var isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
+    var horizontalSwipeToClose by rememberPreference(horizontalSwipeToCloseKey, false)
+    var playerLayout by rememberPreference(playerLayoutKey, PlayerLayout.New)
+    var showLike by rememberPreference(showLikeKey, false)
+    var seekBarStyle by rememberPreference(seekBarStyleKey, SeekBarStyle.Wavy)
+    var wavySeekBarQuality by rememberPreference(wavySeekBarQualityKey, WavySeekBarQuality.Great)
+    var horizontalSwipeToRemoveItem by rememberPreference(horizontalSwipeToRemoveItemKey, false)
 
     Column(
         modifier = Modifier
@@ -127,5 +145,62 @@ fun AppearanceSettings() {
                 onCheckedChange = { isShowingThumbnailInLockscreen = it }
             )
         }
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "PLAYER")
+
+        SwitchSettingEntry(
+            title = "Previous button while collapsed",
+            text = "Show the previous track button in the collapsed mini-player",
+            isChecked = isShowingPrevButtonCollapsed,
+            onCheckedChange = { isShowingPrevButtonCollapsed = it }
+        )
+
+        SwitchSettingEntry(
+            title = "Swipe horizontally to close",
+            text = "Swipe the collapsed mini-player horizontally to dismiss playback",
+            isChecked = horizontalSwipeToClose,
+            onCheckedChange = { horizontalSwipeToClose = it }
+        )
+
+        EnumValueSelectorSettingsEntry(
+            title = "Player layout",
+            selectedValue = playerLayout,
+            onValueSelected = { playerLayout = it },
+            valueText = { it.displayName }
+        )
+
+        AnimatedVisibility(visible = playerLayout == PlayerLayout.New) {
+            SwitchSettingEntry(
+                title = "Show like button",
+                text = "Show the favorite button alongside the seekbar in the modern player",
+                isChecked = showLike,
+                onCheckedChange = { showLike = it }
+            )
+        }
+
+        EnumValueSelectorSettingsEntry(
+            title = "Seekbar style",
+            selectedValue = seekBarStyle,
+            onValueSelected = { seekBarStyle = it },
+            valueText = { it.displayName }
+        )
+
+        AnimatedVisibility(visible = seekBarStyle == SeekBarStyle.Wavy) {
+            EnumValueSelectorSettingsEntry(
+                title = "Wavy seekbar quality",
+                selectedValue = wavySeekBarQuality,
+                onValueSelected = { wavySeekBarQuality = it },
+                valueText = { it.displayName }
+            )
+        }
+
+        SwitchSettingEntry(
+            title = "Swipe to remove item",
+            text = "Swipe queue items left to remove them from the queue",
+            isChecked = horizontalSwipeToRemoveItem,
+            onCheckedChange = { horizontalSwipeToRemoveItem = it }
+        )
     }
 }
