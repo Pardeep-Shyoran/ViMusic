@@ -1,15 +1,21 @@
 package it.vfsfitvnm.vimusic.ui.screens.player
 
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,14 +25,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -35,32 +47,41 @@ import androidx.media3.datasource.HttpDataSource
 import coil.compose.AsyncImage
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
+import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.service.LoginRequiredException
 import it.vfsfitvnm.vimusic.service.PlayableFormatNotFoundException
 import it.vfsfitvnm.vimusic.service.RemotePlaybackException
 import it.vfsfitvnm.vimusic.service.UnplayableException
 import it.vfsfitvnm.vimusic.service.VideoIdMismatchException
+import it.vfsfitvnm.vimusic.ui.modifiers.onSwipe
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.px
-import it.vfsfitvnm.vimusic.utils.currentWindow
 import it.vfsfitvnm.vimusic.utils.DisposableListener
+import it.vfsfitvnm.vimusic.utils.currentWindow
+import it.vfsfitvnm.vimusic.utils.forceSeekToNext
+import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid12
 import it.vfsfitvnm.vimusic.utils.thumbnail
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
 
 @OptIn(UnstableApi::class)
-@ExperimentalAnimationApi
 @Composable
 fun Thumbnail(
     isShowingLyrics: Boolean,
     onShowLyrics: (Boolean) -> Unit,
     isShowingStatsForNerds: Boolean,
     onShowStatsForNerds: (Boolean) -> Unit,
+    onDoubleTapLike: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val binder = LocalPlayerServiceBinder.current
     val player = binder?.player ?: return
+    val (colorPalette, _, _, thumbnailShape) = LocalAppearance.current
 
     val (thumbnailSizeDp, thumbnailSizePx) = Dimensions.thumbnails.player.song.let {
         it to (it - 64.dp).px
@@ -91,6 +112,15 @@ fun Thumbnail(
     }
 
     val window = nullableWindow ?: return
+
+    val coroutineScope = rememberCoroutineScope()
+    val heartScale = remember { Animatable(0f) }
+    val heartAlpha = remember { Animatable(0f) }
+    var heartAnimationJob by remember { mutableStateOf<Job?>(null) }
+
+    val currentOnShowLyrics by rememberUpdatedState(onShowLyrics)
+    val currentOnShowStatsForNerds by rememberUpdatedState(onShowStatsForNerds)
+    val currentOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
 
     AnimatedContent(
         targetState = window,
@@ -125,12 +155,40 @@ fun Thumbnail(
                 sizeTransform = SizeTransform(clip = false)
             )
         },
-        contentAlignment = Alignment.Center
-    ) {currentWindow ->
+        modifier = modifier.onSwipe(
+            onSwipeLeft = {
+                player.forceSeekToNext()
+            },
+            onSwipeRight = {
+                player.forceSeekToPrevious(seekToStart = false)
+            }
+        ),
+        contentAlignment = Alignment.Center,
+        label = "thumbnail"
+    ) { currentWindow ->
+        val shadowElevation by animateDpAsState(
+            targetValue = if (window == currentWindow) 8.dp else 0.dp,
+            animationSpec = tween(
+                durationMillis = 500,
+                easing = LinearEasing
+            ),
+            label = "thumbnailShadowElevation"
+        )
+        val blurRadius by animateDpAsState(
+            targetValue = if (isShowingLyrics || error != null || isShowingStatsForNerds) 8.dp else 0.dp,
+            animationSpec = tween(durationMillis = 500),
+            label = "thumbnailBlurRadius"
+        )
+
         Box(
-            modifier = modifier
+            modifier = Modifier
                 .aspectRatio(1f)
-                .clip(LocalAppearance.current.thumbnailShape)
+                .shadow(
+                    elevation = shadowElevation,
+                    shape = thumbnailShape,
+                    clip = false
+                )
+                .clip(thumbnailShape)
                 .size(thumbnailSizeDp)
         ) {
             AsyncImage(
@@ -140,11 +198,58 @@ fun Thumbnail(
                 modifier = Modifier
                     .pointerInput(Unit) {
                         detectTapGestures(
-                            onTap = { onShowLyrics(true) },
-                            onLongPress = { onShowStatsForNerds(true) }
+                            onTap = { currentOnShowLyrics(true) },
+                            onLongPress = { currentOnShowStatsForNerds(true) },
+                            onDoubleTap = {
+                                currentOnDoubleTapLike()
+                                heartAnimationJob?.cancel()
+                                heartAnimationJob = coroutineScope.launch {
+                                    heartScale.snapTo(0f)
+                                    heartAlpha.snapTo(0f)
+                                    coroutineScope {
+                                        launch {
+                                            heartScale.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioLowBouncy
+                                                )
+                                            )
+                                        }
+                                        launch {
+                                            heartAlpha.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(durationMillis = 500)
+                                            )
+                                        }
+                                    }
+                                    coroutineScope {
+                                        launch {
+                                            heartScale.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioLowBouncy
+                                                )
+                                            )
+                                        }
+                                        launch {
+                                            heartAlpha.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = 500)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
                     .fillMaxSize()
+                    .let {
+                        if (isAtLeastAndroid12 && blurRadius > 0.dp) {
+                            it.blur(radius = blurRadius)
+                        } else {
+                            it
+                        }
+                    }
             )
 
             Lyrics(
@@ -161,6 +266,22 @@ fun Thumbnail(
                 mediaId = currentWindow.mediaItem.mediaId,
                 isDisplayed = isShowingStatsForNerds && error == null,
                 onDismiss = { onShowStatsForNerds(false) }
+            )
+
+            Image(
+                painter = painterResource(R.drawable.heart),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colorPalette.accent),
+                modifier = Modifier
+                    .fillMaxSize(0.5f)
+                    .aspectRatio(1f)
+                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        scaleX = heartScale.value
+                        scaleY = heartScale.value
+                        alpha = heartAlpha.value
+                        shadowElevation = 8.dp.toPx()
+                    }
             )
 
             PlaybackError(
