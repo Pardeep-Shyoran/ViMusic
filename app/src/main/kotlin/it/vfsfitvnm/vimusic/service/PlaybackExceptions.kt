@@ -9,3 +9,5 @@ class UnplayableException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERRO
 class LoginRequiredException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
 
 class VideoIdMismatchException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
+
+class RemotePlaybackException(message: String?) : PlaybackException(message, null, ERROR_CODE_REMOTE_ERROR)

@@ -26,14 +26,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import coil.compose.AsyncImage
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.service.LoginRequiredException
 import it.vfsfitvnm.vimusic.service.PlayableFormatNotFoundException
+import it.vfsfitvnm.vimusic.service.RemotePlaybackException
 import it.vfsfitvnm.vimusic.service.UnplayableException
 import it.vfsfitvnm.vimusic.service.VideoIdMismatchException
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
@@ -154,16 +158,31 @@ fun Thumbnail(
                 onDismiss = { onShowStatsForNerds(false) }
             )
 
+            @OptIn(UnstableApi::class)
             PlaybackError(
                 isDisplayed = error != null,
                 messageProvider = {
-                    when (error?.cause?.cause) {
-                        is UnresolvedAddressException, is UnknownHostException -> "A network error has occurred"
-                        is PlayableFormatNotFoundException -> "Couldn't find a playable audio format"
-                        is UnplayableException -> "The original video source of this song has been deleted"
-                        is LoginRequiredException -> "This song cannot be played due to server restrictions"
-                        is VideoIdMismatchException -> "The returned video id doesn't match the requested one"
-                        else -> "An unknown playback error has occurred"
+                    val causes = generateSequence<Throwable?>(error) { it.cause }.toList()
+                    when {
+                        causes.any { it is UnresolvedAddressException || it is UnknownHostException } ->
+                            "A network error has occurred"
+                        causes.any { it is PlayableFormatNotFoundException } ->
+                            "Couldn't find a playable audio format"
+                        causes.any { it is UnplayableException } ->
+                            "The original video source of this song has been deleted"
+                        causes.any { it is LoginRequiredException } ->
+                            "This song cannot be played due to server restrictions"
+                        causes.any { it is VideoIdMismatchException } ->
+                            "The returned video id doesn't match the requested one"
+                        else -> {
+                            val httpError = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+                            val remoteError = causes.filterIsInstance<RemotePlaybackException>().firstOrNull()
+                            when {
+                                httpError != null -> "Streaming error (HTTP ${httpError.responseCode})"
+                                remoteError?.message != null -> remoteError.message!!
+                                else -> "An unknown playback error has occurred"
+                            }
+                        }
                     }
                 },
                 onDismiss = player::prepare
