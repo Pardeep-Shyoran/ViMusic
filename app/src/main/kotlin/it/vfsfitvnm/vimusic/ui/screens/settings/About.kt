@@ -39,18 +39,50 @@ fun About() {
     ) {
         Header(title = "About") {
             BasicText(
-                text = "v${BuildConfig.VERSION_NAME} by vfsfitvnm",
+                text = "v${BuildConfig.VERSION_NAME} • Maintainer: @Pardeep-Shyoran",
                 style = typography.s.secondary
             )
         }
 
-        SettingsEntryGroupText(title = "SOCIAL")
+        SettingsEntryGroupText(title = "MAINTAINER")
 
         SettingsEntry(
-            title = "GitHub",
-            text = "View the source code",
+            title = "Pardeep Shyoran (@Pardeep-Shyoran)",
+            text = "GitHub profile",
+            onClick = {
+                uriHandler.openUri("https://github.com/Pardeep-Shyoran")
+            }
+        )
+
+        SettingsDescription(
+            text = "Maintainer of this ViMusic fork • Android & Compose UI"
+        )
+
+        SettingsEntry(
+            title = "GitHub Repository",
+            text = "View the source code and releases",
             onClick = {
                 uriHandler.openUri("https://github.com/Pardeep-Shyoran/ViMusic")
+            }
+        )
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "CREDITS")
+
+        SettingsEntry(
+            title = "Upstream ViMusic",
+            text = "Original app created by vfsfitvnm",
+            onClick = {
+                uriHandler.openUri("https://github.com/vfsfitvnm/ViMusic")
+            }
+        )
+
+        SettingsEntry(
+            title = "Modern Player UI",
+            text = "UI design inspired by haturatu/ViMusic",
+            onClick = {
+                uriHandler.openUri("https://github.com/haturatu/ViMusic")
             }
         )
 
