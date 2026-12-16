@@ -20,29 +20,53 @@ suspend fun Innertube.relatedPage(body: NextBody) = runCatchingNonCancellable {
         mask("contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer(endpoint,title)")
     }.body<NextResponse>()
 
-    val browseId = nextResponse
-        .contents
-        ?.singleColumnMusicWatchNextResultsRenderer
-        ?.tabbedRenderer
-        ?.watchNextTabbedResultsRenderer
-        ?.tabs
-        ?.getOrNull(2)
-        ?.tabRenderer
-        ?.endpoint
-        ?.browseEndpoint
-        ?.browseId
-        ?: return@runCatchingNonCancellable null
+    val browseId = nextResponse.findTabBrowseId(
+        pageType = "MUSIC_PAGE_TYPE_TRACK_RELATED",
+        fallbackTitle = "Related",
+        fallbackBrowseIdPrefix = "MPTR",
+    ) ?: return@runCatchingNonCancellable null
 
     val response = client.post(browse) {
         setBody(BrowseBody(browseId = browseId))
         mask("contents.sectionListRenderer.contents.musicCarouselShelfRenderer(header.musicCarouselShelfBasicHeaderRenderer(title,strapline),contents($musicResponsiveListItemRendererMask,$musicTwoRowItemRendererMask))")
     }.body<BrowseResponse>()
 
-    val sectionListRenderer = response
-        .contents
-        ?.sectionListRenderer
+    response.toRelatedPage()
+}
 
-    Innertube.RelatedPage(
+/**
+ * Selects a watch-next tab browseId semantically by page type first, falling back to title and
+ * browseId prefix when endpoint metadata is omitted.
+ */
+internal fun NextResponse.findTabBrowseId(
+    pageType: String,
+    fallbackTitle: String,
+    fallbackBrowseIdPrefix: String,
+): String? {
+    val tabRenderers = contents
+        ?.singleColumnMusicWatchNextResultsRenderer
+        ?.tabbedRenderer
+        ?.watchNextTabbedResultsRenderer
+        ?.tabs
+        ?.mapNotNull { it.tabRenderer }
+        ?.filter { !it.endpoint?.browseEndpoint?.browseId.isNullOrBlank() }
+        ?: return null
+
+    val matchedTab = tabRenderers.firstOrNull {
+        it.endpoint?.browseEndpoint?.type == pageType
+    } ?: tabRenderers.firstOrNull {
+        it.title.equals(fallbackTitle, ignoreCase = true)
+    } ?: tabRenderers.firstOrNull {
+        it.endpoint?.browseEndpoint?.browseId?.startsWith(fallbackBrowseIdPrefix) == true
+    }
+
+    return matchedTab?.endpoint?.browseEndpoint?.browseId
+}
+
+internal fun BrowseResponse.toRelatedPage(): Innertube.RelatedPage {
+    val sectionListRenderer = contents?.sectionListRenderer
+
+    return Innertube.RelatedPage(
         songs = sectionListRenderer
             ?.findSectionByTitle("You might also like")
             ?.musicCarouselShelfRenderer

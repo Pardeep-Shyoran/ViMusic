@@ -20,11 +20,13 @@ import it.vfsfitvnm.vimusic.ui.components.themed.TextPlaceholder
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.onOverlay
 import it.vfsfitvnm.vimusic.ui.styling.overlay
+import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.ui.styling.shimmer
 import it.vfsfitvnm.vimusic.utils.color
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.semiBold
+import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.innertube.Innertube
 
 @Composable
@@ -58,6 +60,7 @@ fun VideoItem(
     modifier: Modifier = Modifier
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
+    val thumbnailWidthPx = thumbnailWidthDp.px
 
     ItemContainer(
         alternative = false,
@@ -66,7 +69,7 @@ fun VideoItem(
     ) {
         Box {
             AsyncImage(
-                model = thumbnailUrl,
+                model = thumbnailUrl?.thumbnail(thumbnailWidthPx),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

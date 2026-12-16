@@ -8,9 +8,12 @@ import it.vfsfitvnm.innertube.models.bodies.BrowseBody
 suspend fun Innertube.albumPage(body: BrowseBody): Result<Innertube.PlaylistOrAlbumPage>? {
     return playlistPage(body)?.map { album ->
         album.url?.let { Url(it).parameters["list"] }?.let { playlistId ->
-            playlistPage(BrowseBody(browseId = "VL$playlistId"))?.getOrNull()?.let { playlist ->
-                album.copy(songsPage = playlist.songsPage)
-            }
+            playlistPage(BrowseBody(browseId = "VL$playlistId"))
+                ?.getOrNull()
+                ?.takeIf { !it.songsPage?.items.isNullOrEmpty() }
+                ?.let { playlist ->
+                    album.copy(songsPage = playlist.songsPage)
+                }
         } ?: album
     }?.map { album ->
         val albumInfo = Innertube.Info(
@@ -27,7 +30,7 @@ suspend fun Innertube.albumPage(body: BrowseBody): Result<Innertube.PlaylistOrAl
                     song.copy(
                         authors = song.authors ?: album.authors,
                         album = albumInfo,
-                        thumbnail = album.thumbnail
+                        thumbnail = album.thumbnail ?: song.thumbnail
                     )
                 }
             )

@@ -78,14 +78,22 @@ val Song.asMediaItem: MediaItem
 
 fun String?.thumbnail(size: Int): String? {
     return when {
-        this?.startsWith("https://lh3.googleusercontent.com") == true -> "$this-w$size-h$size"
-        this?.startsWith("https://yt3.ggpht.com") == true -> "$this-w$size-h$size-s$size"
+        this == null -> null
+        startsWith("https://lh3.googleusercontent.com") ||
+            startsWith("https://yt3.ggpht.com") ||
+            startsWith("https://yt3.googleusercontent.com") ->
+            "${substringBefore('=')}=w$size-h$size-l90-rj"
+        startsWith("https://i.ytimg.com/") ||
+            startsWith("https://i9.ytimg.com/") ->
+            substringBefore('?')
+                .replace("/default.jpg", "/hqdefault.jpg")
+                .replace("/mqdefault.jpg", "/hqdefault.jpg")
         else -> this
     }
 }
 
 fun Uri?.thumbnail(size: Int): Uri? {
-    return toString().thumbnail(size)?.toUri()
+    return this?.toString()?.thumbnail(size)?.toUri()
 }
 
 fun formatAsDuration(millis: Long) = DateUtils.formatElapsedTime(millis / 1000).removePrefix("0")

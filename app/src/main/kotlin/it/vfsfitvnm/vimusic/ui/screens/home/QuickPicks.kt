@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ import it.vfsfitvnm.vimusic.ui.components.ShimmerHost
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
 import it.vfsfitvnm.vimusic.ui.components.themed.NonQueuedMediaItemMenu
+import it.vfsfitvnm.vimusic.ui.components.themed.SecondaryTextButton
 import it.vfsfitvnm.vimusic.ui.components.themed.TextPlaceholder
 import it.vfsfitvnm.vimusic.ui.items.AlbumItem
 import it.vfsfitvnm.vimusic.ui.items.AlbumItemPlaceholder
@@ -73,7 +75,9 @@ import it.vfsfitvnm.vimusic.utils.forcePlay
 import it.vfsfitvnm.vimusic.utils.isLandscape
 import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.semiBold
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
@@ -93,11 +97,17 @@ fun QuickPicks(
 
     var relatedPageResult by persist<Result<Innertube.RelatedPage?>?>(tag = "home/relatedPageResult")
 
-    LaunchedEffect(Unit) {
+    var retryCount by remember {
+        mutableStateOf(0)
+    }
+
+    LaunchedEffect(retryCount) {
         Database.trending().distinctUntilChanged().collect { song ->
-            if ((song == null && relatedPageResult == null) || trending?.id != song?.id) {
-                relatedPageResult =
+            if (relatedPageResult?.getOrNull()?.takeUnless(Innertube.RelatedPage::isEmpty) == null || trending?.id != song?.id) {
+                relatedPageResult = null
+                relatedPageResult = withContext(Dispatchers.IO) {
                     Innertube.relatedPage(NextBody(videoId = (song?.id ?: "J7p4bzqLvCw")))
+                }
             }
             trending = song
         }
@@ -157,7 +167,7 @@ fun QuickPicks(
                     .padding(endPaddingValues)
             )
 
-            relatedPageResult?.getOrNull()?.let { related ->
+            relatedPageResult?.getOrNull()?.takeUnless(Innertube.RelatedPage::isEmpty)?.let { related ->
                 LazyHorizontalGrid(
                     state = quickPicksLazyGridState,
                     rows = GridCells.Fixed(4),
@@ -321,14 +331,28 @@ fun QuickPicks(
                 }
 
                 Unit
-            } ?: relatedPageResult?.exceptionOrNull()?.let {
-                BasicText(
-                    text = "An error has occurred",
-                    style = typography.s.secondary.center,
+            } ?: relatedPageResult?.let {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .padding(all = 16.dp)
-                )
+                ) {
+                    BasicText(
+                        text = "An error has occurred",
+                        style = typography.s.secondary.center,
+                        modifier = Modifier
+                            .padding(bottom = 12.dp)
+                    )
+
+                    SecondaryTextButton(
+                        text = "Retry",
+                        onClick = {
+                            relatedPageResult = null
+                            retryCount++
+                        }
+                    )
+                }
             } ?: ShimmerHost {
                 repeat(4) {
                     SongItemPlaceholder(
@@ -378,3 +402,9 @@ fun QuickPicks(
         )
     }
 }
+
+private fun Innertube.RelatedPage.isEmpty(): Boolean =
+    songs.isNullOrEmpty() &&
+        playlists.isNullOrEmpty() &&
+        albums.isNullOrEmpty() &&
+        artists.isNullOrEmpty()

@@ -8,6 +8,7 @@ import io.ktor.client.plugins.compression.brotli
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.HttpRequestPipeline
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -16,6 +17,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.util.AttributeKey
 import it.vfsfitvnm.innertube.models.Context
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.Runs
@@ -38,6 +40,8 @@ object Innertube {
             .followSslRedirects(true)
             .build()
     }
+
+    private val omitMusicOriginHeadersKey = AttributeKey<Boolean>("OmitMusicOriginHeaders")
 
     val client = HttpClient(OkHttp) {
         engine {
@@ -71,24 +75,41 @@ object Innertube {
                 parameters.append("prettyPrint", "false")
             }
         }
+    }.apply {
+        requestPipeline.intercept(HttpRequestPipeline.State) {
+            if (context.attributes.getOrNull(omitMusicOriginHeadersKey) == true) {
+                context.headers.remove("Origin")
+                context.headers.remove("Referer")
+            }
+        }
     }
 
     internal const val browse = "/youtubei/v1/browse"
     internal const val next = "/youtubei/v1/next"
     internal const val player = "/youtubei/v1/player"
+    internal const val youtubePlayer = "https://www.youtube.com/youtubei/v1/player"
     internal const val queue = "/youtubei/v1/music/get_queue"
     internal const val search = "/youtubei/v1/search"
     internal const val searchSuggestions = "/youtubei/v1/music/get_search_suggestions"
     private const val visitorIdEndpoint = "/youtubei/v1/visitor_id"
+    private const val youtubeVisitorIdEndpoint = "https://www.youtube.com/youtubei/v1/visitor_id"
+    private const val musicSwJsDataEndpoint = "https://music.youtube.com/sw.js_data"
+    private const val youtubeSwJsDataEndpoint = "https://www.youtube.com/sw.js_data"
 
     private const val CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     private const val VISITOR_DATA_TTL_MS = 6 * 60 * 60 * 1000L
+    private val VISITOR_DATA_REGEX = Regex("\"VISITOR_DATA\":\"([^\"]+)\"")
     private val secureRandom = SecureRandom()
-    private val visitorDataMutex = Mutex()
-    @Volatile
-    private var cachedVisitorData: String? = null
-    @Volatile
-    private var visitorDataFetchedAtMs: Long = 0L
+
+    private val defaultYoutubeWebContext = Context(
+        client = Context.Client(
+            clientName = "WEB",
+            clientVersion = "2.20250101.00.00",
+            platform = "DESKTOP",
+            userAgent = Context.DefaultWeb.client.userAgent,
+            clientId = 1,
+        )
+    )
 
     @Serializable
     private data class VisitorIdRequest(val context: Context = Context.DefaultWeb)
@@ -98,6 +119,86 @@ object Innertube {
         @Serializable
         data class ResponseContext(val visitorData: String? = null)
     }
+
+    private class VisitorDataCache(
+        private val context: Context,
+        private val visitorIdUrl: String,
+        private val swJsDataUrl: String,
+        private val omitMusicOrigin: Boolean,
+    ) {
+        private val mutex = Mutex()
+        @Volatile
+        private var cachedVisitorData: String? = null
+        @Volatile
+        private var fetchedAtMs: Long = 0L
+
+        fun invalidate() {
+            cachedVisitorData = null
+            fetchedAtMs = 0L
+        }
+
+        suspend fun get(forceRefresh: Boolean): String? {
+            val now = System.currentTimeMillis()
+            val current = cachedVisitorData
+            if (!forceRefresh && !current.isNullOrBlank() && now - fetchedAtMs < VISITOR_DATA_TTL_MS) {
+                return current
+            }
+
+            return mutex.withLock {
+                val rechecked = cachedVisitorData
+                val lockedNow = System.currentTimeMillis()
+                if (!forceRefresh && !rechecked.isNullOrBlank() && lockedNow - fetchedAtMs < VISITOR_DATA_TTL_MS) {
+                    return@withLock rechecked
+                }
+
+                val fetched = runCatching {
+                    client.post(visitorIdUrl) {
+                        if ("prettyPrint" !in url.parameters) {
+                            url.parameters.append("prettyPrint", "false")
+                        }
+                        applyClientContext(context)
+                        if (omitMusicOrigin) {
+                            attributes.put(omitMusicOriginHeadersKey, true)
+                        }
+                        setBody(VisitorIdRequest(context))
+                    }.body<VisitorIdResponse>().responseContext?.visitorData
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
+                    val html = client.get(swJsDataUrl) {
+                        context.client.userAgent?.let {
+                            headers.remove(HttpHeaders.UserAgent)
+                            header(HttpHeaders.UserAgent, it)
+                        }
+                        if (omitMusicOrigin) {
+                            headers.remove("Origin")
+                            headers.remove("Referer")
+                            attributes.put(omitMusicOriginHeadersKey, true)
+                        }
+                    }.bodyAsText()
+                    VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+
+                if (fetched != null) {
+                    cachedVisitorData = fetched
+                    fetchedAtMs = System.currentTimeMillis()
+                }
+                fetched ?: cachedVisitorData
+            }
+        }
+    }
+
+    private val musicVisitorDataCache = VisitorDataCache(
+        context = Context.DefaultWeb,
+        visitorIdUrl = visitorIdEndpoint,
+        swJsDataUrl = musicSwJsDataEndpoint,
+        omitMusicOrigin = false,
+    )
+
+    private val youtubeVisitorDataCache = VisitorDataCache(
+        context = defaultYoutubeWebContext,
+        visitorIdUrl = youtubeVisitorIdEndpoint,
+        swJsDataUrl = youtubeSwJsDataEndpoint,
+        omitMusicOrigin = true,
+    )
 
     /**
      * Generates a 16-character Client Playback Nonce (CPN) expected by Innertube player requests.
@@ -109,56 +210,52 @@ object Innertube {
     }
 
     /**
+     * Clears the cached YouTube Music visitorData token so the next request fetches a fresh one.
+     */
+    fun invalidateVisitorData() {
+        musicVisitorDataCache.invalidate()
+    }
+
+    /**
      * Returns a fresh YouTube Music visitorData token, cached in memory for up to 6 hours.
      */
-    suspend fun getVisitorData(forceRefresh: Boolean = false): String? {
-        val now = System.currentTimeMillis()
-        val current = cachedVisitorData
-        if (!forceRefresh && !current.isNullOrBlank() && now - visitorDataFetchedAtMs < VISITOR_DATA_TTL_MS) {
-            return current
-        }
+    suspend fun getVisitorData(forceRefresh: Boolean = false): String? =
+        musicVisitorDataCache.get(forceRefresh)
 
-        return visitorDataMutex.withLock {
-            val rechecked = cachedVisitorData
-            val lockedNow = System.currentTimeMillis()
-            if (!forceRefresh && !rechecked.isNullOrBlank() && lockedNow - visitorDataFetchedAtMs < VISITOR_DATA_TTL_MS) {
-                return@withLock rechecked
-            }
-
-            val fetched = runCatching {
-                client.post(visitorIdEndpoint) {
-                    applyClientContext(Context.DefaultWeb)
-                    setBody(VisitorIdRequest(Context.DefaultWeb))
-                }.body<VisitorIdResponse>().responseContext?.visitorData
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
-                val html = client.get("https://music.youtube.com/sw.js_data") {
-                    header(HttpHeaders.UserAgent, Context.DefaultWeb.client.userAgent)
-                }.bodyAsText()
-                Regex("\"VISITOR_DATA\":\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-
-            if (fetched != null) {
-                cachedVisitorData = fetched
-                visitorDataFetchedAtMs = System.currentTimeMillis()
-            }
-            fetched ?: cachedVisitorData
-        }
+    /**
+     * Clears the cached www.youtube.com visitorData token so the next request fetches a fresh one.
+     */
+    fun invalidateYoutubeVisitorData() {
+        youtubeVisitorDataCache.invalidate()
     }
+
+    /**
+     * Returns a fresh www.youtube.com visitorData token, cached in memory for up to 6 hours.
+     */
+    suspend fun getYoutubeVisitorData(forceRefresh: Boolean = false): String? =
+        youtubeVisitorDataCache.get(forceRefresh)
 
     internal fun HttpRequestBuilder.applyClientContext(context: Context) {
         context.client.userAgent?.let {
             headers.remove(HttpHeaders.UserAgent)
             header(HttpHeaders.UserAgent, it)
         }
+        headers.remove("X-YouTube-Client-Name")
         context.client.clientId?.let {
-            headers.remove("X-YouTube-Client-Name")
             header("X-YouTube-Client-Name", it.toString())
         }
         headers.remove("X-YouTube-Client-Version")
         header("X-YouTube-Client-Version", context.client.clientVersion)
+        headers.remove("X-Goog-Visitor-Id")
         context.client.visitorData?.let {
-            headers.remove("X-Goog-Visitor-Id")
             header("X-Goog-Visitor-Id", it)
+        }
+        if (context.client.clientName != Context.DefaultWeb.client.clientName) {
+            headers.remove("Origin")
+            headers.remove("Referer")
+            attributes.put(omitMusicOriginHeadersKey, true)
+        } else {
+            attributes.remove(omitMusicOriginHeadersKey)
         }
     }
 

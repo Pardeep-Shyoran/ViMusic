@@ -2,6 +2,7 @@ package it.vfsfitvnm.innertube.utils
 
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.MusicTwoRowItemRenderer
+import it.vfsfitvnm.innertube.models.maxResolutionOrNull
 
 fun Innertube.AlbumItem.Companion.from(renderer: MusicTwoRowItemRenderer): Innertube.AlbumItem? {
     return Innertube.AlbumItem(
@@ -18,10 +19,7 @@ fun Innertube.AlbumItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inner
             ?.text,
         thumbnail = renderer
             .thumbnailRenderer
-            ?.musicThumbnailRenderer
-            ?.thumbnail
-            ?.thumbnails
-            ?.firstOrNull()
+            ?.maxResolutionOrNull()
     ).takeIf { it.info?.endpoint?.browseId != null }
 }
 
@@ -39,10 +37,7 @@ fun Innertube.ArtistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inne
             ?.text,
         thumbnail = renderer
             .thumbnailRenderer
-            ?.musicThumbnailRenderer
-            ?.thumbnail
-            ?.thumbnails
-            ?.firstOrNull()
+            ?.maxResolutionOrNull()
     ).takeIf { it.info?.endpoint?.browseId != null }
 }
 
@@ -68,9 +63,6 @@ fun Innertube.PlaylistItem.Companion.from(renderer: MusicTwoRowItemRenderer): In
             ?.toIntOrNull(),
         thumbnail = renderer
             .thumbnailRenderer
-            ?.musicThumbnailRenderer
-            ?.thumbnail
-            ?.thumbnails
-            ?.firstOrNull()
+            ?.maxResolutionOrNull()
     ).takeIf { it.info?.endpoint?.browseId != null }
 }

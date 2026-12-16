@@ -1,6 +1,7 @@
 package it.vfsfitvnm.innertube.extractor
 
 import it.vfsfitvnm.innertube.Innertube
+import it.vfsfitvnm.innertube.models.Context
 import it.vfsfitvnm.innertube.models.PlayerResponse
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -10,18 +11,21 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
 internal object NewPipeBridge {
     private val initLock = Any()
+    private val defaultLocalization = Localization("en", "US")
 
     fun ensureInitialized() {
         if (NewPipe.getDownloader() != null) return
         synchronized(initLock) {
             if (NewPipe.getDownloader() == null) {
-                NewPipe.init(OkHttpDownloader(Innertube.okHttpClient), Localization("en", "US"))
+                NewPipe.init(OkHttpDownloader(Innertube.okHttpClient), defaultLocalization)
             }
         }
     }
@@ -60,6 +64,10 @@ internal object NewPipeBridge {
 
         if (formats.isEmpty()) return null
 
+        val visionOsUserAgent = YoutubeParsingHelper.getVisionOsUserAgent(
+            NewPipe.getPreferredLocalization()
+        )
+
         return PlayerResponse(
             playabilityStatus = PlayerResponse.PlayabilityStatus(status = "OK"),
             playerConfig = null,
@@ -70,6 +78,8 @@ internal object NewPipeBridge {
             videoDetails = PlayerResponse.VideoDetails(
                 videoId = streamInfo.id.ifBlank { videoId }
             ),
+            resolvedUserAgent = visionOsUserAgent,
+            resolvedClientName = "NEWPIPE",
         )
     }
 
@@ -85,10 +95,17 @@ internal object NewPipeBridge {
             }
 
             val okHeaders = Headers.Builder().apply {
+                var hasUserAgent = false
                 for ((name, values) in request.headers()) {
+                    if (name.equals("User-Agent", ignoreCase = true)) {
+                        hasUserAgent = true
+                    }
                     for (value in values) {
                         add(name, value)
                     }
+                }
+                if (!hasUserAgent) {
+                    Context.DefaultWeb.client.userAgent?.let { add("User-Agent", it) }
                 }
             }.build()
 
@@ -99,6 +116,9 @@ internal object NewPipeBridge {
                 .build()
 
             return client.newCall(okRequest).execute().use { okResponse ->
+                if (okResponse.code == 429) {
+                    throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                }
                 Response(
                     okResponse.code,
                     okResponse.message,

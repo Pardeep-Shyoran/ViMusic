@@ -42,7 +42,6 @@ import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.innertube.Innertube
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 @Composable
 fun PlaylistItem(
@@ -82,12 +81,8 @@ fun PlaylistItem(
     modifier: Modifier = Modifier,
     alternative: Boolean = false,
 ) {
-    val thumbnails by remember {
-        Database.playlistThumbnailUrls(playlist.playlist.id).distinctUntilChanged().map {
-            it.map { url ->
-                url.thumbnail(thumbnailSizePx / 2)
-            }
-        }
+    val thumbnails by remember(playlist.playlist.id) {
+        Database.playlistThumbnailUrls(playlist.playlist.id).distinctUntilChanged()
     }.collectAsState(initial = emptyList(), context = Dispatchers.IO)
 
     PlaylistItem(
@@ -111,7 +106,7 @@ fun PlaylistItem(
                         Alignment.BottomEnd
                     ).forEachIndexed { index, alignment ->
                         AsyncImage(
-                            model = thumbnails.getOrNull(index),
+                            model = thumbnails.getOrNull(index)?.thumbnail(thumbnailSizePx / 2),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

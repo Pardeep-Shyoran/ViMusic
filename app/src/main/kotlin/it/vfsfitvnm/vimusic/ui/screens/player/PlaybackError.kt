@@ -34,6 +34,12 @@ fun PlaybackError(
     modifier: Modifier = Modifier
 ) {
     val (_, typography) = LocalAppearance.current
+    val lastMessage = remember { arrayOfNulls<String>(1) }
+    val message = if (isDisplayed) {
+        messageProvider().also { lastMessage[0] = it }
+    } else {
+        lastMessage[0] ?: ""
+    }
 
     Box {
         AnimatedVisibility(
@@ -63,7 +69,7 @@ fun PlaybackError(
                 .align(Alignment.TopCenter)
         ) {
             BasicText(
-                text = remember { messageProvider() },
+                text = message,
                 style = typography.xs.center.medium.color(PureBlackColorPalette.text),
                 modifier = Modifier
                     .background(Color.Black.copy(0.4f))

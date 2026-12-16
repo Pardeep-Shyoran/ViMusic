@@ -13,14 +13,61 @@ data class BrowseResponse(
     @Serializable
     data class Contents(
         val singleColumnBrowseResultsRenderer: Tabs?,
+        val twoColumnBrowseResultsRenderer: TwoColumnBrowseResultsRenderer? = null,
         val sectionListRenderer: SectionListRenderer?,
-    )
+    ) {
+        @Serializable
+        data class TwoColumnBrowseResultsRenderer(
+            val tabs: List<Tab>? = null,
+            val secondaryContents: SecondaryContents? = null,
+        ) {
+            @Serializable
+            data class Tab(
+                val tabRenderer: TabRenderer? = null,
+            ) {
+                @Serializable
+                data class TabRenderer(
+                    val content: Content? = null,
+                    val title: String? = null,
+                    val tabIdentifier: String? = null,
+                ) {
+                    @Serializable
+                    data class Content(
+                        val sectionListRenderer: HeaderSectionListRenderer? = null,
+                    ) {
+                        @Serializable
+                        data class HeaderSectionListRenderer(
+                            val contents: List<SectionContent>? = null,
+                        ) {
+                            @Serializable
+                            data class SectionContent(
+                                val musicResponsiveHeaderRenderer: Header.MusicResponsiveHeaderRenderer? = null,
+                                val musicDetailHeaderRenderer: Header.MusicDetailHeaderRenderer? = null,
+                                val musicEditablePlaylistDetailHeaderRenderer: MusicEditablePlaylistDetailHeaderRenderer? = null,
+                            ) {
+                                @Serializable
+                                data class MusicEditablePlaylistDetailHeaderRenderer(
+                                    val header: Header? = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            @Serializable
+            data class SecondaryContents(
+                val sectionListRenderer: SectionListRenderer? = null,
+            )
+        }
+    }
 
     @Serializable
     data class Header @OptIn(ExperimentalSerializationApi::class) constructor(
         @JsonNames("musicVisualHeaderRenderer")
         val musicImmersiveHeaderRenderer: MusicImmersiveHeaderRenderer?,
         val musicDetailHeaderRenderer: MusicDetailHeaderRenderer?,
+        val musicResponsiveHeaderRenderer: MusicResponsiveHeaderRenderer? = null,
     ) {
         @Serializable
         data class MusicDetailHeaderRenderer(
@@ -28,6 +75,15 @@ data class BrowseResponse(
             val subtitle: Runs?,
             val secondSubtitle: Runs?,
             val thumbnail: ThumbnailRenderer?,
+        )
+
+        @Serializable
+        data class MusicResponsiveHeaderRenderer(
+            val title: Runs? = null,
+            val subtitle: Runs? = null,
+            val secondSubtitle: Runs? = null,
+            val straplineTextOne: Runs? = null,
+            val thumbnail: ThumbnailRenderer? = null,
         )
 
         @Serializable

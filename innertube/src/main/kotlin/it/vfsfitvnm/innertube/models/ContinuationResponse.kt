@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNames
 @Serializable
 data class ContinuationResponse(
     val continuationContents: ContinuationContents?,
+    val onResponseReceivedActions: List<OnResponseReceivedAction>? = null,
 ) {
     @Serializable
     data class ContinuationContents(
@@ -15,4 +16,14 @@ data class ContinuationResponse(
         val musicShelfContinuation: MusicShelfRenderer?,
         val playlistPanelContinuation: NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer?,
     )
+
+    @Serializable
+    data class OnResponseReceivedAction(
+        val appendContinuationItemsAction: AppendContinuationItemsAction? = null,
+    ) {
+        @Serializable
+        data class AppendContinuationItemsAction(
+            val continuationItems: List<MusicShelfRenderer.Content>? = null,
+        )
+    }
 }

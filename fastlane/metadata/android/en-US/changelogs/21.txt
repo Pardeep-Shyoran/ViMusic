@@ -1,0 +1,4 @@
+* Fixed Quick Picks loading and related recommendations
+* Improved thumbnail clarity across songs, videos, artists, and playlists
+* Fixed playlist and album loading and continuation pagination
+* Fixed 58-59s playback cutoff with improved stream resolution and fallback handling

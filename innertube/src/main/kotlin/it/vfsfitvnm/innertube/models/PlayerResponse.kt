@@ -5,26 +5,26 @@ import kotlinx.serialization.Transient
 
 @Serializable
 data class PlayerResponse(
-    val playabilityStatus: PlayabilityStatus?,
-    val playerConfig: PlayerConfig?,
-    val streamingData: StreamingData?,
-    val videoDetails: VideoDetails?,
+    val playabilityStatus: PlayabilityStatus? = null,
+    val playerConfig: PlayerConfig? = null,
+    val streamingData: StreamingData? = null,
+    val videoDetails: VideoDetails? = null,
     @Transient val resolvedUserAgent: String? = null,
     @Transient val resolvedClientName: String? = null,
 ) {
     @Serializable
     data class PlayabilityStatus(
-        val status: String?,
+        val status: String? = null,
         val reason: String? = null,
     )
 
     @Serializable
     data class PlayerConfig(
-        val audioConfig: AudioConfig?
+        val audioConfig: AudioConfig? = null,
     ) {
         @Serializable
         data class AudioConfig(
-            private val loudnessDb: Double?
+            private val loudnessDb: Double? = null,
         ) {
             // For music clients only
             val normalizedLoudnessDb: Float?
@@ -35,7 +35,7 @@ data class PlayerResponse(
     @Serializable
     data class StreamingData(
         val expiresInSeconds: Long? = null,
-        val adaptiveFormats: List<AdaptiveFormat>?
+        val adaptiveFormats: List<AdaptiveFormat>? = null,
     ) {
         val highestQualityFormat: AdaptiveFormat?
             get() {
@@ -77,6 +77,6 @@ data class PlayerResponse(
 
     @Serializable
     data class VideoDetails(
-        val videoId: String?
+        val videoId: String? = null,
     )
 }

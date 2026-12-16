@@ -6,6 +6,8 @@ import it.vfsfitvnm.innertube.models.bodies.ContinuationBody
 import it.vfsfitvnm.innertube.models.bodies.NextBody
 import it.vfsfitvnm.innertube.requests.nextPage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class YouTubeRadio(
@@ -15,15 +17,21 @@ data class YouTubeRadio(
     private var parameters: String? = null
 ) {
     private var nextContinuation: String? = null
+    private var hasInitialized = false
+    private val seenMediaIds = HashSet<String>()
+    private val mutex = Mutex()
 
-    suspend fun process(): List<MediaItem> {
+    suspend fun process(): List<MediaItem> = mutex.withLock {
+        val continuation = nextContinuation
+        if (hasInitialized && continuation == null) {
+            return@withLock emptyList()
+        }
+
         var mediaItems: List<MediaItem>? = null
 
-        nextContinuation = withContext(Dispatchers.IO) {
-            val continuation = nextContinuation
-
+        val result = withContext(Dispatchers.IO) {
             if (continuation == null) {
-               Innertube.nextPage(
+                Innertube.nextPage(
                     NextBody(
                         videoId = videoId,
                         playlistId = playlistId,
@@ -39,13 +47,17 @@ data class YouTubeRadio(
                 }
             } else {
                 Innertube.nextPage(ContinuationBody(continuation = continuation))
-            }?.getOrNull()?.let { songsPage ->
-                mediaItems = songsPage.items?.map(Innertube.SongItem::asMediaItem)
-                songsPage.continuation?.takeUnless { nextContinuation == it }
             }
-
         }
 
-        return mediaItems ?: emptyList()
+        result?.getOrNull()?.let { songsPage ->
+            hasInitialized = true
+            mediaItems = songsPage.items
+                ?.map(Innertube.SongItem::asMediaItem)
+                ?.filter { seenMediaIds.add(it.mediaId) }
+            nextContinuation = songsPage.continuation?.takeUnless { continuation == it }
+        }
+
+        mediaItems ?: emptyList()
     }
 }

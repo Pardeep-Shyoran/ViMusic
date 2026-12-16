@@ -9,6 +9,7 @@ import it.vfsfitvnm.innertube.models.MusicCarouselShelfRenderer
 import it.vfsfitvnm.innertube.models.MusicShelfRenderer
 import it.vfsfitvnm.innertube.models.SectionListRenderer
 import it.vfsfitvnm.innertube.models.bodies.BrowseBody
+import it.vfsfitvnm.innertube.models.maxResolutionOrNull
 import it.vfsfitvnm.innertube.utils.findSectionByTitle
 import it.vfsfitvnm.innertube.utils.from
 import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
@@ -20,87 +21,89 @@ suspend fun Innertube.artistPage(body: BrowseBody): Result<Innertube.ArtistPage>
             mask("contents,header")
         }.body<BrowseResponse>()
 
-        fun findSectionByTitle(text: String): SectionListRenderer.Content? {
-            return response
-                .contents
-                ?.singleColumnBrowseResultsRenderer
-                ?.tabs
-                ?.get(0)
-                ?.tabRenderer
-                ?.content
-                ?.sectionListRenderer
-                ?.findSectionByTitle(text)
-        }
-
-        val songsSection = findSectionByTitle("Songs")?.musicShelfRenderer
-        val albumsSection = findSectionByTitle("Albums")?.musicCarouselShelfRenderer
-        val singlesSection = findSectionByTitle("Singles")?.musicCarouselShelfRenderer
-
-        Innertube.ArtistPage(
-            name = response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.title
-                ?.text,
-            description = response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.description
-                ?.text,
-            thumbnail = (response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.foregroundThumbnail
-                ?: response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.thumbnail)
-                ?.musicThumbnailRenderer
-                ?.thumbnail
-                ?.thumbnails
-                ?.getOrNull(0),
-            shuffleEndpoint = response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.playButton
-                ?.buttonRenderer
-                ?.navigationEndpoint
-                ?.watchEndpoint,
-            radioEndpoint = response
-                .header
-                ?.musicImmersiveHeaderRenderer
-                ?.startRadioButton
-                ?.buttonRenderer
-                ?.navigationEndpoint
-                ?.watchEndpoint,
-            songs = songsSection
-                ?.contents
-                ?.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
-                ?.mapNotNull(Innertube.SongItem::from),
-            songsEndpoint = songsSection
-                ?.bottomEndpoint
-                ?.browseEndpoint,
-            albums = albumsSection
-                ?.contents
-                ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
-                ?.mapNotNull(Innertube.AlbumItem::from),
-            albumsEndpoint = albumsSection
-                ?.header
-                ?.musicCarouselShelfBasicHeaderRenderer
-                ?.moreContentButton
-                ?.buttonRenderer
-                ?.navigationEndpoint
-                ?.browseEndpoint,
-            singles = singlesSection
-                ?.contents
-                ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
-                ?.mapNotNull(Innertube.AlbumItem::from),
-            singlesEndpoint = singlesSection
-                ?.header
-                ?.musicCarouselShelfBasicHeaderRenderer
-                ?.moreContentButton
-                ?.buttonRenderer
-                ?.navigationEndpoint
-                ?.browseEndpoint,
-        )
+        response.toArtistPage()
     }
+
+internal fun BrowseResponse.toArtistPage(): Innertube.ArtistPage {
+    val sectionListRenderer = contents
+        ?.singleColumnBrowseResultsRenderer
+        ?.tabs
+        ?.firstOrNull()
+        ?.tabRenderer
+        ?.content
+        ?.sectionListRenderer
+        ?: contents
+            ?.twoColumnBrowseResultsRenderer
+            ?.secondaryContents
+            ?.sectionListRenderer
+
+    fun findSectionByTitle(text: String): SectionListRenderer.Content? =
+        sectionListRenderer?.findSectionByTitle(text)
+
+    val songsSection = (findSectionByTitle("Top songs") ?: findSectionByTitle("Songs"))
+        ?.musicShelfRenderer
+    val albumsSection = findSectionByTitle("Albums")?.musicCarouselShelfRenderer
+    val singlesSection = (findSectionByTitle("Singles & EPs") ?: findSectionByTitle("Singles"))
+        ?.musicCarouselShelfRenderer
+
+    val immersiveHeader = header?.musicImmersiveHeaderRenderer
+    val responsiveHeader = header?.musicResponsiveHeaderRenderer
+        ?: contents
+            ?.twoColumnBrowseResultsRenderer
+            ?.tabs
+            ?.firstOrNull()
+            ?.tabRenderer
+            ?.content
+            ?.sectionListRenderer
+            ?.contents
+            ?.firstOrNull()
+            ?.musicResponsiveHeaderRenderer
+
+    return Innertube.ArtistPage(
+        name = immersiveHeader?.title?.text ?: responsiveHeader?.title?.text,
+        description = immersiveHeader?.description?.text,
+        thumbnail = (immersiveHeader?.foregroundThumbnail
+            ?: immersiveHeader?.thumbnail
+            ?: responsiveHeader?.thumbnail)
+            ?.maxResolutionOrNull(),
+        shuffleEndpoint = immersiveHeader
+            ?.playButton
+            ?.buttonRenderer
+            ?.navigationEndpoint
+            ?.watchEndpoint,
+        radioEndpoint = immersiveHeader
+            ?.startRadioButton
+            ?.buttonRenderer
+            ?.navigationEndpoint
+            ?.watchEndpoint,
+        songs = songsSection
+            ?.contents
+            ?.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
+            ?.mapNotNull(Innertube.SongItem::from),
+        songsEndpoint = songsSection
+            ?.bottomEndpoint
+            ?.browseEndpoint,
+        albums = albumsSection
+            ?.contents
+            ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
+            ?.mapNotNull(Innertube.AlbumItem::from),
+        albumsEndpoint = albumsSection
+            ?.header
+            ?.musicCarouselShelfBasicHeaderRenderer
+            ?.moreContentButton
+            ?.buttonRenderer
+            ?.navigationEndpoint
+            ?.browseEndpoint,
+        singles = singlesSection
+            ?.contents
+            ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
+            ?.mapNotNull(Innertube.AlbumItem::from),
+        singlesEndpoint = singlesSection
+            ?.header
+            ?.musicCarouselShelfBasicHeaderRenderer
+            ?.moreContentButton
+            ?.buttonRenderer
+            ?.navigationEndpoint
+            ?.browseEndpoint,
+    )
+}
