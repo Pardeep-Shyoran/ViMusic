@@ -18,7 +18,7 @@ dependencyResolutionManagement {
 
             version("compose-compiler", "1.5.15")
 
-            version("compose", "1.4.3")
+            version("compose", "1.5.4")
             library("compose-foundation", "androidx.compose.foundation", "foundation").versionRef("compose")
             library("compose-ui", "androidx.compose.ui", "ui").versionRef("compose")
             library("compose-ui-util", "androidx.compose.ui", "ui-util").versionRef("compose")

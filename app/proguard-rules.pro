@@ -36,4 +36,9 @@
 # NewPipeExtractor / Mozilla Rhino
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
--dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.jsoup.**
+-dontwarn com.grack.nanojson.**
+-dontwarn javax.annotation.**
+-dontwarn javax.naming.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
