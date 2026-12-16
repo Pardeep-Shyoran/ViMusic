@@ -62,6 +62,12 @@ android {
         freeCompilerArgs += "-Xcontext-receivers"
         jvmTarget = "17"
     }
+
+    packaging {
+        resources {
+            excludes += "META-INF/services/javax.script.ScriptEngineFactory"
+        }
+    }
 }
 
 kapt {

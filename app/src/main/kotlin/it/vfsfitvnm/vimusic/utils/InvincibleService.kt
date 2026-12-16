@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.os.Binder
 import android.os.Handler
 import android.os.Looper
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 // https://stackoverflow.com/q/53502244/16885569
@@ -111,7 +112,10 @@ abstract class InvincibleService : Service() {
             if (shouldBeInvincible() && isAllowedToStartForegroundServices) {
                 notification()?.let { notification ->
                     startForeground(notificationId, notification)
-                    stopForeground(false)
+                    ServiceCompat.stopForeground(
+                        this@InvincibleService,
+                        ServiceCompat.STOP_FOREGROUND_DETACH
+                    )
                     handler.postDelayed(this, intervalMs)
                 }
             }

@@ -41,4 +41,5 @@
 -dontwarn com.grack.nanojson.**
 -dontwarn javax.annotation.**
 -dontwarn javax.naming.**
+-dontwarn javax.script.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
