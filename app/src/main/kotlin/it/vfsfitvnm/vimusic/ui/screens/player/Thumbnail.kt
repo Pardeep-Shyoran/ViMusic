@@ -81,7 +81,7 @@ fun Thumbnail(
 ) {
     val binder = LocalPlayerServiceBinder.current
     val player = binder?.player ?: return
-    val (colorPalette, _, _, thumbnailShape) = LocalAppearance.current
+    val (colorPalette, _, thumbnailShape) = LocalAppearance.current
 
     val (thumbnailSizeDp, thumbnailSizePx) = Dimensions.thumbnails.player.song.let {
         it to (it - 64.dp).px
@@ -166,7 +166,7 @@ fun Thumbnail(
         contentAlignment = Alignment.Center,
         label = "thumbnail"
     ) { currentWindow ->
-        val shadowElevation by animateDpAsState(
+        val thumbnailShadowElevation by animateDpAsState(
             targetValue = if (window == currentWindow) 8.dp else 0.dp,
             animationSpec = tween(
                 durationMillis = 500,
@@ -184,7 +184,7 @@ fun Thumbnail(
             modifier = Modifier
                 .aspectRatio(1f)
                 .shadow(
-                    elevation = shadowElevation,
+                    elevation = thumbnailShadowElevation,
                     shape = thumbnailShape,
                     clip = false
                 )
@@ -280,7 +280,6 @@ fun Thumbnail(
                         scaleX = heartScale.value
                         scaleY = heartScale.value
                         alpha = heartAlpha.value
-                        shadowElevation = 8.dp.toPx()
                     }
             )
 
