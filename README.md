@@ -40,6 +40,9 @@
 - Animated **Wavy** seekbar (with selectable quality) and **Static** seekbar styles, plus a tappable elapsed/remaining duration toggle
 - Animated pill Play/Pause button, fading title/artist marquee, and optional like button alongside the seekbar
 - Artwork gestures: swipe left/right to skip tracks, single-tap to toggle lyrics, double-tap to like with spring heart animation, and long-press for Stats for Nerds
+- Expandable full-screen **LyricsDialog** with synchronized tap-to-seek, adjustable font size (`12sp–28sp`), copy/share, and in-app editing/refetching
+- **Picture-in-Picture (PiP)** mini-player (`Android 8.0+`) with 1:1 artwork, progress bar, optional synced lyrics line, system media actions, and optional **Auto-PiP on leave**
+- **Notification & Lockscreen Card**: Android 13+ animated squiggly seekbar sync, high-res artwork, Like/Loop custom actions, and an opt-in **Full-screen lockscreen player** (`Settings → Appearance → Lockscreen`) using ViMusic's animated wavy seekbar
 - Android 12+ blur behind lyrics, error, and stats overlays
 - Expandable mini-player with optional previous-track button and horizontal swipe-to-dismiss
 
@@ -47,7 +50,8 @@
 - Stream music and videos from YouTube Music with `NewPipeExtractor` fallback resolution
 - Quick Picks, related songs/albums/artists, and paginated playlists/albums
 - Offline audio chunk caching, background playback, skip silence, loudness normalization, sleep timer, and Android Auto support
-- Persistent, reorderable queue with optional horizontal swipe-to-remove and one-tap **Add queue to playlist**
+- In-player **Speed (`0.25x–2.50x`), Pitch (`0.50x–2.00x`, optional link-to-speed), and Volume Boost (`0%–200%`)** dialog with persisted settings and quick status badge
+- Persistent, reorderable queue with **Radio suggestions**, **Auto-radio** toggle, optional horizontal swipe-to-remove, and one-tap **Add queue to playlist**
 
 ### Customization & Library
 - Dynamic (Monet/artwork), Light, Dark, and PureBlack (AMOLED) themes with configurable thumbnail roundness and system font support
@@ -62,6 +66,12 @@
 
 ## What's New in Recent Updates
 
+- **v0.5.7 Player Enhancements, PiP & Lockscreen Seekbar** (`e82f6b0`):
+  - Added expandable full-screen **LyricsDialog** with synchronized tap-to-seek, font size controls, and copy/share/edit/refetch actions
+  - Added persisted **Playback Speed, Pitch & Volume Boost** (`PlaybackSettingsDialog`) with quick player badge and `LoudnessEnhancer` integration
+  - Added **Queue Radio Suggestions** and **Auto-radio** toggle in the queue sheet
+  - Added **Picture-in-Picture (PiP)** mini-player with `RemoteAction` controls and optional auto-PiP on leave
+  - Fixed Android 13+ **MediaSession** animated squiggly seekbar sync, upgraded artwork resolution, added Like/Loop custom actions, and introduced an opt-in **Full-screen lockscreen player** with animated wavy seekbar
 - **Modern Player UI Redesign** (`b563bc9`..`9956186`):
   - Added selectable **Modern** and **Classic** player layouts, animated Play/Pause and transport controls, fading marquee text, and optional seekbar-row like button
   - Introduced **Wavy** & **Static** seekbar styles with configurable wave quality and elapsed/remaining time toggle
