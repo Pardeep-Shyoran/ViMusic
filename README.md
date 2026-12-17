@@ -42,7 +42,7 @@
 - Artwork gestures: swipe left/right to skip tracks, single-tap to toggle lyrics, double-tap to like with spring heart animation, and long-press for Stats for Nerds
 - Expandable full-screen **LyricsDialog** with synchronized tap-to-seek, adjustable font size (`12sp–28sp`), copy/share, and in-app editing/refetching
 - **Picture-in-Picture (PiP)** mini-player (`Android 8.0+`) with 1:1 artwork, progress bar, optional synced lyrics line, system media actions, and optional **Auto-PiP on leave**
-- **Notification & Lockscreen Card**: Android 13+ animated squiggly seekbar sync, high-res artwork, Like/Loop custom actions, and an opt-in **Full-screen lockscreen player** (`Settings → Appearance → Lockscreen`) using ViMusic's animated wavy seekbar
+- **Notification & Lockscreen Card**: Android 13+ animated squiggly seekbar sync, high-res artwork, Like/Loop custom actions, and a **Full-screen lockscreen player** enabled by default (`Settings → Appearance → Lockscreen`) featuring large artwork, 2-row Modern controls with ViMusic's animated wavy seekbar, a compact bottom bar (Queue, Like, Loop, Shuffle, Lyrics) with an in-place queue sheet, swipe-up system unlock (`Android 8.0+`), and swipe-down dismiss
 - Android 12+ blur behind lyrics, error, and stats overlays
 - Expandable mini-player with optional previous-track button and horizontal swipe-to-dismiss
 
@@ -59,6 +59,7 @@
 - Open YouTube/YouTube Music links (`watch`, `playlist`, `channel`) directly in-app
 - Synchronized (KuGou) and fixed (YouTube Music) lyrics with in-app editing
 - SQLite database backup & restore
+- In-app **Check for updates** in `Settings → About` (checks GitHub Releases for new versions, shows release notes, and links directly to the release/APK download)
 
 ### Build & Maintenance
 - Built with Java 17, Android 14 (`compileSdk = 34`, `targetSdk = 34`), Jetpack Compose `1.5.4`, and Media3 `1.4.1`
@@ -66,6 +67,13 @@
 
 ## What's New in Recent Updates
 
+- **v0.5.8 Lockscreen Player Redesign, Swipe-Up Unlock & In-App Update Checker**:
+  - Enabled the **Full-screen lockscreen player** by default (`fullScreenLockscreenPlayerKey = true`)
+  - Removed the `"NOW PLAYING"` header, close (`X`) button, and `"Swipe to dismiss"` footer for a cleaner edge-to-edge card, and enlarged the song artwork thumbnail
+  - Switched lockscreen controls to the 2-row **Modern** layout (wide animated Play/Pause pill + Next on row 1; Previous + SeekBar on row 2 with timestamps shown while scrubbing)
+  - Added a compact `16.dp` single-line bottom controls row (**Queue**, **Like**, **Loop**, **Shuffle**, **Lyrics**) and an in-place **Queue** overlay sheet (`LockscreenQueueOverlay`)
+  - Added **swipe-up to unlock** (`KeyguardManager.requestDismissKeyguard` on Android 8.0+, opening the pattern/PIN/password screen and keeping the player open if cancelled) and **swipe-down to dismiss**
+  - Added **Check for updates** in `Settings → About` querying GitHub Releases with release notes and direct APK/release download, and bumped app version to `v0.5.8` (`versionCode = 22`)
 - **v0.5.7 Player Enhancements, PiP & Lockscreen Seekbar** (`e82f6b0`):
   - Added expandable full-screen **LyricsDialog** with synchronized tap-to-seek, font size controls, and copy/share/edit/refetch actions
   - Added persisted **Playback Speed, Pitch & Volume Boost** (`PlaybackSettingsDialog`) with quick player badge and `LoudnessEnhancer` integration

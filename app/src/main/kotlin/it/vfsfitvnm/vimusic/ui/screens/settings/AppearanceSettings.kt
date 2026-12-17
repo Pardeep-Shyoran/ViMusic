@@ -64,7 +64,7 @@ fun AppearanceSettings() {
     )
     var fullScreenLockscreenPlayer by rememberPreference(
         fullScreenLockscreenPlayerKey,
-        false
+        true
     )
     var isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
     var horizontalSwipeToClose by rememberPreference(horizontalSwipeToCloseKey, false)

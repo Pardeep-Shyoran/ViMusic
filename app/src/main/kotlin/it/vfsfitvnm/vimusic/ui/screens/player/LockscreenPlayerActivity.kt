@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.player
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -13,39 +14,55 @@ import android.os.Bundle
 import android.os.IBinder
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.ripple.LocalRippleTheme
@@ -69,11 +86,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -81,6 +102,7 @@ import androidx.core.view.WindowCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -101,20 +123,26 @@ import it.vfsfitvnm.vimusic.ui.components.BottomSheetMenu
 import it.vfsfitvnm.vimusic.ui.components.FadingRow
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.MenuState
+import it.vfsfitvnm.vimusic.ui.components.MusicBars
 import it.vfsfitvnm.vimusic.ui.components.SeekBar
+import it.vfsfitvnm.vimusic.ui.components.themed.BigIconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
+import it.vfsfitvnm.vimusic.ui.items.SongItem
 import it.vfsfitvnm.vimusic.ui.modifiers.onSwipe
 import it.vfsfitvnm.vimusic.ui.styling.Appearance
 import it.vfsfitvnm.vimusic.ui.styling.DefaultDarkColorPalette
+import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.PureBlackColorPalette
 import it.vfsfitvnm.vimusic.ui.styling.dynamicColorPaletteOf
+import it.vfsfitvnm.vimusic.ui.styling.elevatedBackground2
 import it.vfsfitvnm.vimusic.ui.styling.favoritesIcon
+import it.vfsfitvnm.vimusic.ui.styling.onOverlay
+import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.ui.styling.typographyOf
 import it.vfsfitvnm.vimusic.utils.DisposableListener
 import it.vfsfitvnm.vimusic.utils.applyFontPaddingKey
 import it.vfsfitvnm.vimusic.utils.bold
-import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.color
 import it.vfsfitvnm.vimusic.utils.colorPaletteNameKey
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
@@ -132,11 +160,13 @@ import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.seekBarStyleKey
 import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
+import it.vfsfitvnm.vimusic.utils.shuffleQueue
 import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.vimusic.utils.thumbnailRoundnessKey
 import it.vfsfitvnm.vimusic.utils.trackLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.useSystemFontKey
 import it.vfsfitvnm.vimusic.utils.wavySeekBarQualityKey
+import it.vfsfitvnm.vimusic.utils.windows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
@@ -359,6 +389,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
                         player = player,
                         mediaItem = currentMediaItem,
                         shouldBePlaying = shouldBePlaying,
+                        onUnlock = ::requestUnlockAndDismiss,
                         onDismiss = ::finish
                     )
 
@@ -388,6 +419,22 @@ class LockscreenPlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun requestUnlockAndDismiss() {
+        val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && keyguardManager?.isKeyguardLocked == true) {
+            keyguardManager.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        finish()
+                    }
+                }
+            )
+        } else {
+            finish()
+        }
+    }
+
     private fun setDarkSystemBarAppearance() {
         with(WindowCompat.getInsetsController(window, window.decorView.rootView)) {
             isAppearanceLightStatusBars = false
@@ -414,24 +461,43 @@ private fun LockscreenPlayerContent(
     player: Player?,
     mediaItem: MediaItem?,
     shouldBePlaying: Boolean,
+    onUnlock: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
     val systemBarsPadding = WindowInsets.systemBars.asPaddingValues()
 
+    var isShowingQueue by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    BackHandler(enabled = isShowingQueue) {
+        isShowingQueue = false
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .onSwipe(
-                animateOffset = true,
-                orientation = Orientation.Vertical,
-                onSwipeOut = { animationJob ->
-                    animationJob.join()
-                    onDismiss()
+            .let {
+                if (!isShowingQueue) {
+                    it.onSwipe(
+                        animateOffset = true,
+                        orientation = Orientation.Vertical,
+                        onSwipeLeft = { animationJob ->
+                            animationJob.join()
+                            onUnlock()
+                        },
+                        onSwipeRight = { animationJob ->
+                            animationJob.join()
+                            onDismiss()
+                        }
+                    )
+                } else {
+                    it
                 }
-            )
+            }
     ) {
         if (mediaItem != null) {
             AsyncImage(
@@ -462,278 +528,349 @@ private fun LockscreenPlayerContent(
                 )
         )
 
+        if (player == null || mediaItem == null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(systemBarsPadding)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                BasicText(
+                    text = if (player == null) "Connecting..." else "Nothing playing",
+                    style = typography.s.semiBold.color(colorPalette.textSecondary)
+                )
+            }
+            return@Box
+        }
+
+        var isShowingLyrics by rememberSaveable(mediaItem.mediaId) {
+            mutableStateOf(false)
+        }
+
+        var likedAt by remember(mediaItem.mediaId) {
+            mutableStateOf<Long?>(null)
+        }
+
+        LaunchedEffect(mediaItem.mediaId) {
+            Database.likedAt(mediaItem.mediaId).distinctUntilChanged().collect { likedAt = it }
+        }
+
+        var mediaItemIndex by remember(player) {
+            mutableStateOf(if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex)
+        }
+
+        var windows by remember(player) {
+            mutableStateOf(player.currentTimeline.windows)
+        }
+
+        player.DisposableListener {
+            object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    mediaItemIndex =
+                        if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    windows = timeline.windows
+                    mediaItemIndex =
+                        if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex
+                }
+            }
+        }
+
+        val toggleLike: () -> Unit = {
+            val currentMediaItem = player.currentMediaItem
+            val targetLikedAt = if (likedAt == null) System.currentTimeMillis() else null
+            query {
+                if (Database.like(mediaItem.mediaId, targetLikedAt) == 0) {
+                    currentMediaItem
+                        ?.takeIf { it.mediaId == mediaItem.mediaId }
+                        ?.let {
+                            Database.insert(it, Song::toggleLike)
+                        }
+                }
+            }
+        }
+
+        val onTogglePlayPause: () -> Unit = {
+            if (shouldBePlaying) {
+                player.pause()
+            } else {
+                if (player.playbackState == Player.STATE_IDLE) {
+                    player.prepare()
+                } else if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekToDefaultPosition()
+                }
+                player.play()
+            }
+        }
+
+        val seekBarStyle by rememberPreference(seekBarStyleKey, SeekBarStyle.Wavy)
+        val wavySeekBarQuality by rememberPreference(wavySeekBarQualityKey, WavySeekBarQuality.Great)
+        var trackLoopEnabled by rememberPreference(trackLoopEnabledKey, false)
+
+        val positionAndDuration by player.positionAndDurationState()
+        val (position, duration) = positionAndDuration
+        var scrubbingPosition by remember(mediaItem.mediaId) {
+            mutableStateOf<Long?>(null)
+        }
+
+        val shouldBePlayingTransition = updateTransition(
+            targetState = shouldBePlaying,
+            label = "lockscreenShouldBePlaying"
+        )
+        val playButtonRadius by shouldBePlayingTransition.animateDp(
+            transitionSpec = { tween(durationMillis = 100, easing = LinearEasing) },
+            label = "lockscreenPlayButtonRadius",
+            targetValueByState = { if (it) 16.dp else 32.dp }
+        )
+
+        val artworkBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+            BoxWithConstraints(
+                contentAlignment = Alignment.Center,
+                modifier = blockModifier
+            ) {
+                val artworkSize = minOf(maxWidth, maxHeight)
+                Box(
+                    modifier = Modifier
+                        .size(artworkSize)
+                        .aspectRatio(1f)
+                        .shadow(elevation = 12.dp, shape = thumbnailShape, clip = false)
+                        .clip(thumbnailShape)
+                ) {
+                    AsyncImage(
+                        model = mediaItem.mediaMetadata.artworkUri.thumbnail(512),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { isShowingLyrics = !isShowingLyrics }
+                            .let {
+                                if (isAtLeastAndroid12 && isShowingLyrics) {
+                                    it.blur(radius = 8.dp)
+                                } else {
+                                    it
+                                }
+                            }
+                    )
+
+                    Lyrics(
+                        mediaId = mediaItem.mediaId,
+                        isDisplayed = isShowingLyrics,
+                        onDismiss = { isShowingLyrics = false },
+                        size = artworkSize,
+                        mediaMetadataProvider = mediaItem::mediaMetadata,
+                        durationProvider = player::getDuration,
+                        ensureSongInserted = { Database.insert(mediaItem) }
+                    )
+                }
+            }
+        }
+
+        val controlsBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = blockModifier
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AnimatedContent(
+                        targetState = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "lockscreenMediaTitle"
+                    ) { currentTitle ->
+                        FadingRow(modifier = Modifier.fillMaxWidth(0.9f)) {
+                            BasicText(
+                                text = currentTitle,
+                                style = typography.l.bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "lockscreenMediaArtist"
+                    ) { currentArtist ->
+                        FadingRow(modifier = Modifier.fillMaxWidth(0.9f)) {
+                            BasicText(
+                                text = currentArtist,
+                                style = typography.s.semiBold.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(64.dp)
+                            .weight(4f)
+                            .clip(RoundedCornerShape(playButtonRadius))
+                            .clickable(onClick = onTogglePlayPause)
+                            .background(colorPalette.accent)
+                    ) {
+                        AnimatedPlayPauseButton(
+                            playing = shouldBePlaying,
+                            color = colorPalette.onAccent,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(32.dp)
+                        )
+                    }
+
+                    LockscreenSkipButton(
+                        iconId = R.drawable.play_skip_forward,
+                        onClick = player::forceSeekToNext,
+                        offsetOnPress = 24.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LockscreenSkipButton(
+                        iconId = R.drawable.play_skip_back,
+                        onClick = player::forceSeekToPrevious,
+                        offsetOnPress = (-24).dp,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Column(modifier = Modifier.weight(4f)) {
+                        SeekBar(
+                            value = scrubbingPosition ?: position,
+                            minimumValue = 0,
+                            maximumValue = duration,
+                            onDragStart = { scrubbingPosition = it },
+                            onDrag = { delta ->
+                                scrubbingPosition = if (duration != C.TIME_UNSET) {
+                                    scrubbingPosition?.plus(delta)?.coerceIn(0, duration)
+                                } else {
+                                    null
+                                }
+                            },
+                            onDragEnd = {
+                                scrubbingPosition?.let(player::seekTo)
+                                scrubbingPosition = null
+                            },
+                            color = colorPalette.text,
+                            backgroundColor = Color.White.copy(alpha = 0.24f),
+                            shape = RoundedCornerShape(8.dp),
+                            isActive = shouldBePlaying,
+                            alwaysShowDuration = false,
+                            showDurationRow = true,
+                            style = seekBarStyle,
+                            wavyQuality = wavySeekBarQuality.quality,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                val inactiveIconColor = colorPalette.textSecondary.copy(alpha = 0.72f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            icon = R.drawable.playlist,
+                            color = if (isShowingQueue) colorPalette.accent else inactiveIconColor,
+                            onClick = { isShowingQueue = !isShowingQueue },
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            icon = if (likedAt == null) R.drawable.heart_outline else R.drawable.heart,
+                            color = if (likedAt == null) inactiveIconColor else colorPalette.favoritesIcon,
+                            onClick = toggleLike,
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            icon = R.drawable.infinite,
+                            color = if (trackLoopEnabled) colorPalette.accent else inactiveIconColor,
+                            onClick = { trackLoopEnabled = !trackLoopEnabled },
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            icon = R.drawable.shuffle,
+                            color = if (windows.size > 1) inactiveIconColor else colorPalette.textDisabled,
+                            enabled = windows.size > 1,
+                            onClick = {
+                                if (player.mediaItemCount > 1 && player.currentMediaItemIndex in 0 until player.mediaItemCount) {
+                                    player.shuffleQueue()
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            icon = R.drawable.text,
+                            color = if (isShowingLyrics) colorPalette.accent else inactiveIconColor,
+                            onClick = { isShowingLyrics = !isShowingLyrics },
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(systemBarsPadding)
-                .padding(horizontal = 24.dp, vertical = 16.dp)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                BasicText(
-                    text = "NOW PLAYING",
-                    style = typography.xxs.semiBold.color(colorPalette.textSecondary)
-                )
-
-                IconButton(
-                    icon = R.drawable.close,
-                    color = colorPalette.text,
-                    onClick = onDismiss,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-
-            if (player == null || mediaItem == null) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    BasicText(
-                        text = if (player == null) "Connecting..." else "Nothing playing",
-                        style = typography.s.semiBold.color(colorPalette.textSecondary)
-                    )
-                }
-                return@Column
-            }
-
-            var isShowingLyrics by rememberSaveable(mediaItem.mediaId) {
-                mutableStateOf(false)
-            }
-
-            var likedAt by remember(mediaItem.mediaId) {
-                mutableStateOf<Long?>(null)
-            }
-
-            LaunchedEffect(mediaItem.mediaId) {
-                Database.likedAt(mediaItem.mediaId).distinctUntilChanged().collect { likedAt = it }
-            }
-
-            val toggleLike: () -> Unit = {
-                val currentMediaItem = player.currentMediaItem
-                val targetLikedAt = if (likedAt == null) System.currentTimeMillis() else null
-                query {
-                    if (Database.like(mediaItem.mediaId, targetLikedAt) == 0) {
-                        currentMediaItem
-                            ?.takeIf { it.mediaId == mediaItem.mediaId }
-                            ?.let {
-                                Database.insert(it, Song::toggleLike)
-                            }
-                    }
-                }
-            }
-
-            val onTogglePlayPause: () -> Unit = {
-                if (shouldBePlaying) {
-                    player.pause()
-                } else {
-                    if (player.playbackState == Player.STATE_IDLE) {
-                        player.prepare()
-                    } else if (player.playbackState == Player.STATE_ENDED) {
-                        player.seekToDefaultPosition()
-                    }
-                    player.play()
-                }
-            }
-
-            val seekBarStyle by rememberPreference(seekBarStyleKey, SeekBarStyle.Wavy)
-            val wavySeekBarQuality by rememberPreference(wavySeekBarQualityKey, WavySeekBarQuality.Great)
-            var trackLoopEnabled by rememberPreference(trackLoopEnabledKey, false)
-
-            val positionAndDuration by player.positionAndDurationState()
-            val (position, duration) = positionAndDuration
-            var scrubbingPosition by remember(mediaItem.mediaId) {
-                mutableStateOf<Long?>(null)
-            }
-
-            val shouldBePlayingTransition = updateTransition(
-                targetState = shouldBePlaying,
-                label = "lockscreenShouldBePlaying"
-            )
-            val playButtonRadius by shouldBePlayingTransition.animateDp(
-                transitionSpec = { tween(durationMillis = 100, easing = LinearEasing) },
-                label = "lockscreenPlayButtonRadius",
-                targetValueByState = { if (it) 16.dp else 32.dp }
-            )
-
-            val artworkBlock: @Composable (Modifier) -> Unit = { blockModifier ->
-                BoxWithConstraints(
-                    contentAlignment = Alignment.Center,
-                    modifier = blockModifier
-                ) {
-                    val artworkSize = minOf(maxWidth, maxHeight, 320.dp)
-                    Box(
-                        modifier = Modifier
-                            .size(artworkSize)
-                            .aspectRatio(1f)
-                            .shadow(elevation = 12.dp, shape = thumbnailShape, clip = false)
-                            .clip(thumbnailShape)
-                    ) {
-                        AsyncImage(
-                            model = mediaItem.mediaMetadata.artworkUri.thumbnail(512),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable { isShowingLyrics = !isShowingLyrics }
-                                .let {
-                                    if (isAtLeastAndroid12 && isShowingLyrics) {
-                                        it.blur(radius = 8.dp)
-                                    } else {
-                                        it
-                                    }
-                                }
-                        )
-
-                        Lyrics(
-                            mediaId = mediaItem.mediaId,
-                            isDisplayed = isShowingLyrics,
-                            onDismiss = { isShowingLyrics = false },
-                            size = artworkSize,
-                            mediaMetadataProvider = mediaItem::mediaMetadata,
-                            durationProvider = player::getDuration,
-                            ensureSongInserted = { Database.insert(mediaItem) }
-                        )
-                    }
-                }
-            }
-
-            val controlsBlock: @Composable (Modifier) -> Unit = { blockModifier ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = blockModifier
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        AnimatedContent(
-                            targetState = mediaItem.mediaMetadata.title?.toString().orEmpty(),
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                            label = "lockscreenMediaTitle"
-                        ) { currentTitle ->
-                            FadingRow(modifier = Modifier.fillMaxWidth(0.9f)) {
-                                BasicText(
-                                    text = currentTitle,
-                                    style = typography.l.bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        AnimatedContent(
-                            targetState = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
-                            transitionSpec = { fadeIn() togetherWith fadeOut() },
-                            label = "lockscreenMediaArtist"
-                        ) { currentArtist ->
-                            FadingRow(modifier = Modifier.fillMaxWidth(0.9f)) {
-                                BasicText(
-                                    text = currentArtist,
-                                    style = typography.s.semiBold.secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    SeekBar(
-                        value = scrubbingPosition ?: position,
-                        minimumValue = 0,
-                        maximumValue = duration,
-                        onDragStart = { scrubbingPosition = it },
-                        onDrag = { delta ->
-                            scrubbingPosition = if (duration != C.TIME_UNSET) {
-                                scrubbingPosition?.plus(delta)?.coerceIn(0, duration)
-                            } else {
-                                null
-                            }
-                        },
-                        onDragEnd = {
-                            scrubbingPosition?.let(player::seekTo)
-                            scrubbingPosition = null
-                        },
-                        color = colorPalette.text,
-                        backgroundColor = Color.White.copy(alpha = 0.24f),
-                        shape = RoundedCornerShape(8.dp),
-                        isActive = shouldBePlaying,
-                        alwaysShowDuration = true,
-                        showDurationRow = true,
-                        style = seekBarStyle,
-                        wavyQuality = wavySeekBarQuality.quality,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        IconButton(
-                            icon = if (likedAt == null) R.drawable.heart_outline else R.drawable.heart,
-                            color = if (likedAt == null) colorPalette.textSecondary else colorPalette.favoritesIcon,
-                            onClick = toggleLike,
-                            modifier = Modifier
-                                .weight(1f)
-                                .size(24.dp)
-                        )
-
-                        IconButton(
-                            icon = R.drawable.play_skip_back,
-                            color = colorPalette.text,
-                            onClick = player::forceSeekToPrevious,
-                            modifier = Modifier
-                                .weight(1f)
-                                .size(28.dp)
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(playButtonRadius))
-                                .clickable(onClick = onTogglePlayPause)
-                                .background(colorPalette.accent)
-                                .size(64.dp)
-                        ) {
-                            AnimatedPlayPauseButton(
-                                playing = shouldBePlaying,
-                                color = colorPalette.onAccent,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(32.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        IconButton(
-                            icon = R.drawable.play_skip_forward,
-                            color = colorPalette.text,
-                            onClick = player::forceSeekToNext,
-                            modifier = Modifier
-                                .weight(1f)
-                                .size(28.dp)
-                        )
-
-                        IconButton(
-                            icon = R.drawable.infinite,
-                            color = if (trackLoopEnabled) colorPalette.accent else colorPalette.textDisabled,
-                            onClick = { trackLoopEnabled = !trackLoopEnabled },
-                            modifier = Modifier
-                                .weight(1f)
-                                .size(24.dp)
-                        )
-                    }
-                }
-            }
-
             if (isLandscape) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -761,16 +898,15 @@ private fun LockscreenPlayerContent(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     artworkBlock(
                         Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .sizeIn(maxHeight = 360.dp)
+                            .weight(1.25f)
                     )
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     controlsBlock(
                         Modifier
@@ -779,14 +915,199 @@ private fun LockscreenPlayerContent(
                     )
                 }
             }
+        }
 
-            BasicText(
-                text = "Swipe to dismiss",
-                style = typography.xxs.center.color(colorPalette.textDisabled),
+        AnimatedVisibility(
+            visible = isShowingQueue,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200))
+        ) {
+            LockscreenQueueOverlay(
+                windows = windows,
+                currentMediaItemIndex = mediaItemIndex,
+                shouldBePlaying = shouldBePlaying,
+                onSelectItem = { index ->
+                    player.seekToDefaultPosition(index)
+                    if (!shouldBePlaying) {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
+                        player.play()
+                    }
+                },
+                onDismiss = { isShowingQueue = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LockscreenSkipButton(
+    @DrawableRes iconId: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    offsetOnPress: Dp = 24.dp
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val offset by animateDpAsState(
+        targetValue = if (pressed) offsetOnPress else 0.dp,
+        label = "lockscreenSkipButtonOffset"
+    )
+
+    BigIconButton(
+        iconId = iconId,
+        modifier = modifier
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .offset {
+                IntOffset(x = offset.roundToPx(), y = 0)
+            }
+    )
+}
+
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
+    windows: List<Timeline.Window>,
+    currentMediaItemIndex: Int,
+    shouldBePlaying: Boolean,
+    onSelectItem: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
+    val horizontalBottomPadding = WindowInsets.systemBars
+        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        .asPaddingValues()
+    val thumbnailSizeDp = Dimensions.thumbnails.song
+    val thumbnailSizePx = thumbnailSizeDp.px
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = currentMediaItemIndex.coerceAtLeast(0)
+    )
+
+    LaunchedEffect(currentMediaItemIndex) {
+        if (currentMediaItemIndex in windows.indices) {
+            listState.animateScrollToItem(currentMediaItemIndex)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.65f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .animateEnterExit(
+                    enter = slideInVertically { it },
+                    exit = slideOutVertically { it }
+                )
+                .fillMaxWidth()
+                .fillMaxHeight(if (isLandscape) 0.85f else 0.68f)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .background(colorPalette.elevatedBackground2)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .padding(horizontalBottomPadding)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp)
-            )
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                BasicText(
+                    text = "Queue (${windows.size})",
+                    style = typography.m.bold
+                )
+
+                IconButton(
+                    icon = R.drawable.close,
+                    color = colorPalette.text,
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .size(20.dp)
+                )
+            }
+
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                itemsIndexed(
+                    items = windows,
+                    key = { _, window -> window.uid.hashCode() }
+                ) { index, window ->
+                    val isCurrent = index == currentMediaItemIndex
+                    val mediaItem = window.mediaItem
+
+                    SongItem(
+                        thumbnailUrl = mediaItem.mediaMetadata.artworkUri.thumbnail(thumbnailSizePx)?.toString(),
+                        title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                        authors = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
+                        duration = mediaItem.mediaMetadata.extras?.getString("durationText"),
+                        thumbnailSizeDp = thumbnailSizeDp,
+                        onThumbnailContent = if (isCurrent) {
+                            {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            color = Color.Black.copy(alpha = 0.35f),
+                                            shape = thumbnailShape
+                                        )
+                                ) {
+                                    if (shouldBePlaying) {
+                                        MusicBars(
+                                            color = colorPalette.onOverlay,
+                                            modifier = Modifier.height(22.dp)
+                                        )
+                                    } else {
+                                        Image(
+                                            painter = painterResource(R.drawable.play),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(colorPalette.onOverlay),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (isCurrent) {
+                                    colorPalette.accent.copy(alpha = 0.16f)
+                                } else {
+                                    Color.Transparent
+                                }
+                            )
+                            .clickable { onSelectItem(index) }
+                    )
+                }
+            }
         }
     }
 }

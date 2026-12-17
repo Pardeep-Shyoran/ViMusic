@@ -827,7 +827,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun updateScreenOffReceiver() {
-        val enabled = preferences.getBoolean(fullScreenLockscreenPlayerKey, false)
+        val enabled = preferences.getBoolean(fullScreenLockscreenPlayerKey, true)
         if (enabled) {
             if (screenOffReceiver == null) {
                 val receiver = object : BroadcastReceiver() {
