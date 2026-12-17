@@ -202,6 +202,9 @@ fun BaseMediaItemMenu(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onHideFromDatabase: (() -> Unit)? = null,
     onRemoveFromQuickPicks: (() -> Unit)? = null,
+    onShowLyrics: (() -> Unit)? = null,
+    onShowPlaybackSettings: (() -> Unit)? = null,
+    onEnterPipMode: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -230,6 +233,10 @@ fun BaseMediaItemMenu(
         onRemoveFromQueue = onRemoveFromQueue,
         onGoToAlbum = albumRoute::global,
         onGoToArtist = artistRoute::global,
+        onRemoveFromQuickPicks = onRemoveFromQuickPicks,
+        onShowLyrics = onShowLyrics,
+        onShowPlaybackSettings = onShowPlaybackSettings,
+        onEnterPipMode = onEnterPipMode,
         onShare = {
             val sendIntent = Intent().apply {
                 action = Intent.ACTION_SEND
@@ -242,7 +249,6 @@ fun BaseMediaItemMenu(
 
             context.startActivity(Intent.createChooser(sendIntent, null))
         },
-        onRemoveFromQuickPicks = onRemoveFromQuickPicks,
         modifier = modifier
     )
 }
@@ -265,6 +271,9 @@ fun MediaItemMenu(
     onGoToAlbum: ((String) -> Unit)? = null,
     onGoToArtist: ((String) -> Unit)? = null,
     onRemoveFromQuickPicks: (() -> Unit)? = null,
+    onShowLyrics: (() -> Unit)? = null,
+    onShowPlaybackSettings: (() -> Unit)? = null,
+    onEnterPipMode: (() -> Unit)? = null,
     onShare: () -> Unit
 ) {
     val (colorPalette) = LocalAppearance.current
@@ -501,6 +510,39 @@ fun MediaItemMenu(
                         onClick = {
                             onDismiss()
                             onGoToEqualizer()
+                        }
+                    )
+                }
+
+                onShowLyrics?.let { onShowLyrics ->
+                    MenuEntry(
+                        icon = R.drawable.text,
+                        text = "Lyrics",
+                        onClick = {
+                            onDismiss()
+                            onShowLyrics()
+                        }
+                    )
+                }
+
+                onShowPlaybackSettings?.let { onShowPlaybackSettings ->
+                    MenuEntry(
+                        icon = R.drawable.speed,
+                        text = "Speed, pitch & boost",
+                        onClick = {
+                            onDismiss()
+                            onShowPlaybackSettings()
+                        }
+                    )
+                }
+
+                onEnterPipMode?.let { onEnterPipMode ->
+                    MenuEntry(
+                        icon = R.drawable.pip,
+                        text = "Picture-in-picture",
+                        onClick = {
+                            onDismiss()
+                            onEnterPipMode()
                         }
                     )
                 }

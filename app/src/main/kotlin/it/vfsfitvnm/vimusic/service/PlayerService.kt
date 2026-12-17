@@ -25,6 +25,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.text.format.DateUtils
 import androidx.annotation.OptIn
@@ -35,6 +36,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startForegroundService
+import androidx.core.content.edit
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.core.text.isDigitsOnly
@@ -42,6 +44,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.audio.SonicAudioProcessor
@@ -75,7 +78,9 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
+import it.vfsfitvnm.innertube.models.bodies.NextBody
 import it.vfsfitvnm.innertube.models.bodies.PlayerBody
+import it.vfsfitvnm.innertube.requests.nextPage
 import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.MainActivity
@@ -83,17 +88,32 @@ import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.enums.ExoPlayerDiskCacheMaxSize
 import it.vfsfitvnm.vimusic.models.Event
 import it.vfsfitvnm.vimusic.models.QueuedMediaItem
+import it.vfsfitvnm.vimusic.models.Song
 import it.vfsfitvnm.vimusic.query
+import it.vfsfitvnm.vimusic.ui.screens.player.LockscreenPlayerActivity
+import it.vfsfitvnm.vimusic.utils.ACTION_TOGGLE_LIKE
+import it.vfsfitvnm.vimusic.utils.ACTION_TOGGLE_LOOP
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_PITCH
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_SPEED
 import it.vfsfitvnm.vimusic.utils.InvincibleService
 import it.vfsfitvnm.vimusic.utils.TimerJob
 import java.util.concurrent.ConcurrentHashMap
 import it.vfsfitvnm.vimusic.utils.YouTubeRadio
 import it.vfsfitvnm.vimusic.utils.activityPendingIntent
+import it.vfsfitvnm.vimusic.utils.asMediaItem
+import it.vfsfitvnm.vimusic.utils.autoQueueRadioKey
 import it.vfsfitvnm.vimusic.utils.broadCastPendingIntent
+import it.vfsfitvnm.vimusic.utils.clampPlaybackPitch
+import it.vfsfitvnm.vimusic.utils.clampPlaybackSpeed
+import it.vfsfitvnm.vimusic.utils.clampVolumeBoostMb
+import it.vfsfitvnm.vimusic.utils.computeCombinedTargetGainMb
+import it.vfsfitvnm.vimusic.utils.effectiveSessionPlaybackSpeed
 import it.vfsfitvnm.vimusic.utils.exoPlayerDiskCacheMaxSizeKey
+import it.vfsfitvnm.vimusic.utils.filterUniqueSongItems
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
 import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.utils.fullScreenLockscreenPlayerKey
 import it.vfsfitvnm.vimusic.utils.getEnum
 import it.vfsfitvnm.vimusic.utils.intent
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid13
@@ -103,26 +123,39 @@ import it.vfsfitvnm.vimusic.utils.isInvincibilityEnabledKey
 import it.vfsfitvnm.vimusic.utils.isShowingThumbnailInLockscreenKey
 import it.vfsfitvnm.vimusic.utils.mediaItems
 import it.vfsfitvnm.vimusic.utils.persistentQueueKey
+import it.vfsfitvnm.vimusic.utils.playbackPitchKey
+import it.vfsfitvnm.vimusic.utils.playbackSpeedKey
 import it.vfsfitvnm.vimusic.utils.preferences
 import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.resumePlaybackWhenDeviceConnectedKey
+import it.vfsfitvnm.vimusic.utils.sanitizeMediaDuration
+import it.vfsfitvnm.vimusic.utils.selectAutoRadioSeedId
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
+import it.vfsfitvnm.vimusic.utils.shouldEnableLoudnessEnhancer
+import it.vfsfitvnm.vimusic.utils.shouldTriggerAutoRadio
 import it.vfsfitvnm.vimusic.utils.skipSilenceKey
+import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.vimusic.utils.timer
 import it.vfsfitvnm.vimusic.utils.trackLoopEnabledKey
+import it.vfsfitvnm.vimusic.utils.volumeBoostKey
 import it.vfsfitvnm.vimusic.utils.volumeNormalizationKey
 import kotlin.math.roundToInt
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Suppress("DEPRECATION")
@@ -132,33 +165,27 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private lateinit var cache: SimpleCache
     private lateinit var player: ExoPlayer
 
-    private val stateBuilder = PlaybackState.Builder()
-        .setActions(
-            PlaybackState.ACTION_PLAY
-                    or PlaybackState.ACTION_PAUSE
-                    or PlaybackState.ACTION_PLAY_PAUSE
-                    or PlaybackState.ACTION_STOP
-                    or PlaybackState.ACTION_SKIP_TO_PREVIOUS
-                    or PlaybackState.ACTION_SKIP_TO_NEXT
-                    or PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
-                    or PlaybackState.ACTION_SEEK_TO
-                    or PlaybackState.ACTION_REWIND
-        )
-
-    private val metadataBuilder = MediaMetadata.Builder()
-
     private var notificationManager: NotificationManager? = null
 
     private var timerJob: TimerJob? = null
 
     private var radio: YouTubeRadio? = null
     private var radioJob: Job? = null
+    private var isAutoRadio = false
+
+    private val _radioSuggestions = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _isLoadingSuggestions = MutableStateFlow(false)
+    private var suggestionsJob: Job? = null
+    private var lastSuggestionsVideoId: String? = null
+    private var suggestionsRequestId: Long = 0L
 
     private lateinit var bitmapProvider: BitmapProvider
 
     private val coroutineScope = CoroutineScope(Dispatchers.IO) + Job()
 
     private var volumeNormalizationJob: Job? = null
+    private var likedStateJob: Job? = null
+    private var currentMediaLiked = false
 
     private var isPersistentQueueEnabled = false
     private var isShowingThumbnailInLockscreen = true
@@ -168,10 +195,13 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private var audioDeviceCallback: AudioDeviceCallback? = null
 
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var loudnessEnhancerSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
     private val binder = Binder()
 
     private var isNotificationStarted = false
+    private var hasPostedNotification = false
+    private var screenOffReceiver: BroadcastReceiver? = null
 
     private val mediaItemsById = ConcurrentHashMap<String, MediaItem>()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
@@ -202,7 +232,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         super.onCreate()
 
         bitmapProvider = BitmapProvider(
-            bitmapSize = (256 * resources.displayMetrics.density).roundToInt(),
+            bitmapSize = (256 * resources.displayMetrics.density).roundToInt().coerceIn(512, 1024),
             colorProvider = { isSystemInDarkMode ->
                 if (isSystemInDarkMode) Color.BLACK else Color.WHITE
             }
@@ -266,11 +296,13 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         player.addAnalyticsListener(PlaybackStatsListener(false, this))
 
         maybeRestorePlayerQueue()
+        applyPlaybackParameters()
+        maybeUpdateAudioEnhancement()
 
         mediaSession = MediaSession(baseContext, "PlayerService")
         mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
         mediaSession.setCallback(SessionCallback(player))
-        mediaSession.setPlaybackState(stateBuilder.build())
+        updatePlaybackState()
         mediaSession.isActive = true
 
         notificationActionReceiver = NotificationActionReceiver(player)
@@ -280,6 +312,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             addAction(Action.pause.value)
             addAction(Action.next.value)
             addAction(Action.previous.value)
+            addAction(Action.toggleLike.value)
+            addAction(Action.toggleLoop.value)
         }
 
         ContextCompat.registerReceiver(
@@ -289,6 +323,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        updateScreenOffReceiver()
         maybeResumePlaybackWhenDeviceConnected()
     }
 
@@ -301,9 +336,18 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onDestroy() {
         radioJob?.cancel()
+        radioJob = null
+        suggestionsJob?.cancel()
+        suggestionsJob = null
+        volumeNormalizationJob?.cancel()
+        volumeNormalizationJob = null
+        likedStateJob?.cancel()
+        likedStateJob = null
+        coroutineScope.cancel()
         maybeSavePlayerQueue()
 
         preferences.unregisterOnSharedPreferenceChangeListener(this)
+        unregisterScreenOffReceiver()
 
         player.removeListener(this)
         player.stop()
@@ -315,7 +359,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         mediaSession.release()
         cache.release()
 
-        loudnessEnhancer?.release()
+        releaseLoudnessEnhancer()
 
         super.onDestroy()
     }
@@ -364,14 +408,21 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         mediaItem?.let { mediaItemsById[it.mediaId] = it }
+        observeLikedState(mediaItem?.mediaId)
         maybeRecoverPlaybackError()
-        maybeNormalizeVolume()
+        maybeUpdateAudioEnhancement()
         maybeProcessRadio()
 
         if (mediaItem == null) {
-            bitmapProvider.listener?.invoke(null)
-        } else if (mediaItem.mediaMetadata.artworkUri == bitmapProvider.lastUri) {
-            bitmapProvider.listener?.invoke(bitmapProvider.lastBitmap)
+            bitmapProvider.clear()
+            updateMediaSessionMetadata()
+        } else {
+            val artworkUri = mediaItem.mediaMetadata.artworkUri
+            if (artworkUri == bitmapProvider.lastUri) {
+                bitmapProvider.listener?.invoke(bitmapProvider.lastBitmap)
+            }
+            refreshCover(artworkUri)
+            updateMediaSessionMetadata()
         }
 
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
@@ -406,7 +457,25 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
+    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        maybeUpdateAudioEnhancement()
+    }
+
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        if (timeline.windowCount == 0) {
+            suggestionsJob?.cancel()
+            suggestionsJob = null
+            suggestionsRequestId++
+            _radioSuggestions.value = emptyList()
+            _isLoadingSuggestions.value = false
+            lastSuggestionsVideoId = null
+            if (isAutoRadio) {
+                radio = null
+                isAutoRadio = false
+                radioJob?.cancel()
+                radioJob = null
+            }
+        }
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             updateMediaItemsCache(timeline)
             updateMediaSessionQueue(timeline)
@@ -469,9 +538,30 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun maybeProcessRadio() {
+        val autoQueueEnabled = preferences.getBoolean(autoQueueRadioKey, false)
+        if (radio == null && shouldTriggerAutoRadio(
+                autoQueueEnabled = autoQueueEnabled,
+                hasActiveRadio = false,
+                isRadioJobActive = radioJob?.isActive == true || binder.isLoadingRadio,
+                mediaItemCount = player.mediaItemCount,
+                currentMediaItemIndex = player.currentMediaItemIndex
+            )
+        ) {
+            val queuedIds = player.currentTimeline.mediaItems.map { it.mediaId }
+            val seedId = selectAutoRadioSeedId(queuedIds, player.currentMediaItemIndex) ?: return
+            radio = YouTubeRadio(
+                videoId = seedId,
+                initialSeenIds = queuedIds.toSet()
+            )
+            isAutoRadio = true
+        }
+
         val currentRadio = radio ?: return
-        if (radioJob?.isActive == true) return
-        if (player.mediaItemCount - player.currentMediaItemIndex <= 3) {
+        if (radioJob?.isActive == true || binder.isLoadingRadio) return
+        if (player.mediaItemCount > 0 && player.mediaItemCount - player.currentMediaItemIndex <= 3) {
+            if (isAutoRadio) {
+                currentRadio.seedSeenIds(player.currentTimeline.mediaItems.map { it.mediaId })
+            }
             radioJob = coroutineScope.launch(Dispatchers.Main) {
                 val items = currentRadio.process()
                 if (radio === currentRadio && items.isNotEmpty()) {
@@ -530,53 +620,253 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 player.prepare()
 
                 isNotificationStarted = true
+                hasPostedNotification = true
                 startForegroundService(this@PlayerService, intent<PlayerService>())
                 startForeground(NotificationId, notification())
             }
         }
     }
 
-    private fun maybeNormalizeVolume() {
-        if (!preferences.getBoolean(volumeNormalizationKey, false)) {
+    private fun applyPlaybackParameters() {
+        val speed = clampPlaybackSpeed(preferences.getFloat(playbackSpeedKey, DEFAULT_PLAYBACK_SPEED))
+        val pitch = clampPlaybackPitch(preferences.getFloat(playbackPitchKey, DEFAULT_PLAYBACK_PITCH))
+        player.playbackParameters = PlaybackParameters(speed, pitch)
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching {
             loudnessEnhancer?.enabled = false
             loudnessEnhancer?.release()
-            loudnessEnhancer = null
-            volumeNormalizationJob?.cancel()
+        }
+        loudnessEnhancer = null
+        loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
+    }
+
+    private fun applyLoudnessGain(gainMb: Int) {
+        runCatching {
+            loudnessEnhancer?.setTargetGain(gainMb)
+            loudnessEnhancer?.enabled = true
+        }
+    }
+
+    private fun maybeUpdateAudioEnhancement() {
+        val normEnabled = preferences.getBoolean(volumeNormalizationKey, false)
+        val boostMb = clampVolumeBoostMb(preferences.getInt(volumeBoostKey, 0))
+
+        volumeNormalizationJob?.cancel()
+        volumeNormalizationJob = null
+
+        if (!shouldEnableLoudnessEnhancer(normEnabled, boostMb)) {
+            releaseLoudnessEnhancer()
             player.volume = 1f
             return
         }
 
-        if (loudnessEnhancer == null) {
-            loudnessEnhancer = LoudnessEnhancer(player.audioSessionId)
+        val sessionId = player.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET) {
+            releaseLoudnessEnhancer()
+            return
         }
 
-        player.currentMediaItem?.mediaId?.let { songId ->
-            volumeNormalizationJob?.cancel()
-            volumeNormalizationJob = coroutineScope.launch(Dispatchers.Main) {
-                Database.loudnessDb(songId).cancellable().collectLatest { loudnessDb ->
-                    try {
-                        loudnessEnhancer?.setTargetGain(-((loudnessDb ?: 0f) * 100).toInt() + 500)
-                        loudnessEnhancer?.enabled = true
-                    } catch (_: Exception) { }
+        if (loudnessEnhancer == null || loudnessEnhancerSessionId != sessionId) {
+            releaseLoudnessEnhancer()
+            loudnessEnhancer = runCatching { LoudnessEnhancer(sessionId) }.getOrNull()
+            loudnessEnhancerSessionId = if (loudnessEnhancer != null) sessionId else C.AUDIO_SESSION_ID_UNSET
+        }
+
+        applyLoudnessGain(computeCombinedTargetGainMb(normEnabled, null, boostMb))
+
+        if (normEnabled) {
+            player.currentMediaItem?.mediaId?.let { songId ->
+                volumeNormalizationJob = coroutineScope.launch(Dispatchers.Main) {
+                    Database.loudnessDb(songId).cancellable().collectLatest { loudnessDb ->
+                        applyLoudnessGain(computeCombinedTargetGainMb(true, loudnessDb, boostMb))
+                    }
                 }
             }
         }
     }
 
-    private fun maybeShowSongCoverInLockScreen() {
-        val bitmap =
-            if (isAtLeastAndroid13 || isShowingThumbnailInLockscreen) bitmapProvider.bitmap else null
+    private fun observeLikedState(mediaId: String?) {
+        likedStateJob?.cancel()
+        likedStateJob = null
 
-        metadataBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap)
+        val wasLiked = currentMediaLiked
+        currentMediaLiked = false
 
-        if (isAtLeastAndroid13 && player.currentMediaItemIndex == 0) {
-            metadataBuilder.putText(
-                MediaMetadata.METADATA_KEY_TITLE,
-                "${player.mediaMetadata.title} "
-            )
+        if (mediaId == null) {
+            if (wasLiked) {
+                updatePlaybackState()
+                refreshNotification()
+            }
+            return
         }
 
-        mediaSession.setMetadata(metadataBuilder.build())
+        if (wasLiked) {
+            updatePlaybackState()
+            refreshNotification()
+        }
+
+        likedStateJob = coroutineScope.launch(Dispatchers.Main) {
+            Database.likedAt(mediaId).cancellable().collectLatest { likedAt ->
+                val isLiked = likedAt != null
+                if (currentMediaLiked != isLiked) {
+                    currentMediaLiked = isLiked
+                    updatePlaybackState()
+                    refreshNotification()
+                }
+            }
+        }
+    }
+
+    private fun toggleCurrentTrackLike() {
+        val mediaItem = player.currentMediaItem ?: return
+        val targetLikedAt = if (currentMediaLiked) null else System.currentTimeMillis()
+        query {
+            if (Database.like(mediaItem.mediaId, targetLikedAt) == 0 &&
+                mediaItem.mediaMetadata.title != null
+            ) {
+                Database.insert(mediaItem, Song::toggleLike)
+            }
+        }
+    }
+
+    private fun toggleTrackLoop() {
+        val nextValue = !preferences.getBoolean(trackLoopEnabledKey, false)
+        preferences.edit {
+            putBoolean(trackLoopEnabledKey, nextValue)
+        }
+    }
+
+    private fun updatePlaybackState() {
+        if (!::mediaSession.isInitialized) return
+
+        val isTrackLoopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
+        val likeAction = PlaybackState.CustomAction.Builder(
+            ACTION_TOGGLE_LIKE,
+            if (currentMediaLiked) "Unlike" else "Like",
+            if (currentMediaLiked) R.drawable.heart else R.drawable.heart_outline
+        ).build()
+
+        val loopAction = PlaybackState.CustomAction.Builder(
+            ACTION_TOGGLE_LOOP,
+            if (isTrackLoopEnabled) "Looping track" else "Loop track",
+            R.drawable.infinite
+        ).build()
+
+        val playbackState = PlaybackState.Builder()
+            .setActions(SESSION_ACTIONS)
+            .setState(
+                player.androidPlaybackState,
+                player.currentPosition,
+                effectiveSessionPlaybackSpeed(player.isPlaying, player.playbackParameters.speed)
+            )
+            .setBufferedPosition(player.bufferedPosition)
+            .addCustomAction(likeAction)
+            .addCustomAction(loopAction)
+            .build()
+
+        mediaSession.setPlaybackState(playbackState)
+    }
+
+    private fun updateMediaSessionMetadata() {
+        if (!::mediaSession.isInitialized) return
+
+        val mediaItem = player.currentMediaItem
+        if (mediaItem == null) {
+            mediaSession.setMetadata(null)
+            return
+        }
+
+        val mediaMetadata = player.mediaMetadata
+        val itemMetadata = mediaItem.mediaMetadata
+        val title = (mediaMetadata.title ?: itemMetadata.title)?.toString().orEmpty()
+        val artist = (mediaMetadata.artist ?: itemMetadata.artist)?.toString()
+        val album = (mediaMetadata.albumTitle ?: itemMetadata.albumTitle)?.toString()
+        val durationMs = sanitizeMediaDuration(player.duration)
+
+        val builder = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaItem.mediaId)
+            .putText(
+                MediaMetadata.METADATA_KEY_TITLE,
+                if (isAtLeastAndroid13 && player.currentMediaItemIndex == 0 && title.isNotEmpty()) {
+                    "$title "
+                } else {
+                    title
+                }
+            )
+            .putText(MediaMetadata.METADATA_KEY_ARTIST, artist)
+            .putText(MediaMetadata.METADATA_KEY_ALBUM, album)
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+
+        if (isAtLeastAndroid13 || isShowingThumbnailInLockscreen) {
+            val bitmap = bitmapProvider.bitmap
+            val artworkUri = (mediaMetadata.artworkUri ?: itemMetadata.artworkUri)
+                ?.thumbnail(bitmapProvider.size)
+                ?.toString()
+
+            builder
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
+                .putString(MediaMetadata.METADATA_KEY_ART_URI, artworkUri)
+        }
+
+        mediaSession.setMetadata(builder.build())
+    }
+
+    private fun refreshCover(artworkUri: Uri?) {
+        bitmapProvider.load(artworkUri) {
+            maybeShowSongCoverInLockScreen()
+            refreshNotification()
+        }
+    }
+
+    private fun refreshNotification() {
+        if (!hasPostedNotification || player.currentMediaItem == null) return
+        notification()?.let { notificationManager?.notify(NotificationId, it) }
+    }
+
+    private fun updateScreenOffReceiver() {
+        val enabled = preferences.getBoolean(fullScreenLockscreenPlayerKey, false)
+        if (enabled) {
+            if (screenOffReceiver == null) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        if (intent.action != Intent.ACTION_SCREEN_OFF) return
+                        if (player.shouldBePlaying && player.currentMediaItem != null) {
+                            val lockscreenIntent = Intent(context, LockscreenPlayerActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                        Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                                )
+                            }
+                            runCatching { context.startActivity(lockscreenIntent) }
+                        }
+                    }
+                }
+                ContextCompat.registerReceiver(
+                    this,
+                    receiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenOffReceiver = receiver
+            }
+        } else {
+            unregisterScreenOffReceiver()
+        }
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        screenOffReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+            screenOffReceiver = null
+        }
+    }
+
+    private fun maybeShowSongCoverInLockScreen() {
+        updateMediaSessionMetadata()
     }
 
     @SuppressLint("NewApi")
@@ -643,34 +933,33 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (player.duration != C.TIME_UNSET) {
-            mediaSession.setMetadata(
-                metadataBuilder
-                    .putText(MediaMetadata.METADATA_KEY_TITLE, player.mediaMetadata.title)
-                    .putText(MediaMetadata.METADATA_KEY_ARTIST, player.mediaMetadata.artist)
-                    .putText(MediaMetadata.METADATA_KEY_ALBUM, player.mediaMetadata.albumTitle)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration)
-                    .build()
+        if (events.containsAny(
+                Player.EVENT_MEDIA_METADATA_CHANGED,
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_PLAYBACK_STATE_CHANGED,
+                Player.EVENT_TIMELINE_CHANGED
             )
+        ) {
+            updateMediaSessionMetadata()
         }
 
-        stateBuilder
-            .setState(player.androidPlaybackState, player.currentPosition, 1f)
-            .setBufferedPosition(player.bufferedPosition)
-
-        mediaSession.setPlaybackState(stateBuilder.build())
+        updatePlaybackState()
 
         if (events.containsAny(
                 Player.EVENT_PLAYBACK_STATE_CHANGED,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED,
                 Player.EVENT_IS_PLAYING_CHANGED,
-                Player.EVENT_POSITION_DISCONTINUITY
+                Player.EVENT_POSITION_DISCONTINUITY,
+                Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED,
+                Player.EVENT_MEDIA_METADATA_CHANGED
             )
         ) {
             val notification = notification()
 
             if (notification == null) {
                 isNotificationStarted = false
+                hasPostedNotification = false
                 makeInvincible(false)
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 sendCloseEqualizerIntent()
@@ -680,6 +969,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
             if (player.shouldBePlaying && !isNotificationStarted) {
                 isNotificationStarted = true
+                hasPostedNotification = true
                 startForegroundService(this@PlayerService, intent<PlayerService>())
                 startForeground(NotificationId, notification)
                 makeInvincible(false)
@@ -691,6 +981,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                     makeInvincible(true)
                     sendCloseEqualizerIntent()
                 }
+                hasPostedNotification = true
                 notificationManager?.notify(NotificationId, notification)
             }
         }
@@ -702,7 +993,23 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             persistentQueueKey -> isPersistentQueueEnabled =
                 sharedPreferences.getBoolean(key, isPersistentQueueEnabled)
 
-            volumeNormalizationKey -> maybeNormalizeVolume()
+            volumeNormalizationKey, volumeBoostKey -> maybeUpdateAudioEnhancement()
+
+            playbackSpeedKey, playbackPitchKey -> applyPlaybackParameters()
+
+            autoQueueRadioKey -> {
+                val enabled = sharedPreferences.getBoolean(key, false)
+                coroutineScope.launch(Dispatchers.Main) {
+                    if (enabled) {
+                        maybeProcessRadio()
+                    } else if (isAutoRadio) {
+                        radio = null
+                        isAutoRadio = false
+                        radioJob?.cancel()
+                        radioJob = null
+                    }
+                }
+            }
 
             resumePlaybackWhenDeviceConnectedKey -> maybeResumePlaybackWhenDeviceConnected()
 
@@ -714,6 +1021,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 isShowingThumbnailInLockscreen = sharedPreferences.getBoolean(key, true)
                 maybeShowSongCoverInLockScreen()
             }
+
+            fullScreenLockscreenPlayerKey -> updateScreenOffReceiver()
 
             trackLoopEnabledKey, queueLoopEnabledKey -> {
                 player.repeatMode = when {
@@ -732,8 +1041,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         val pauseIntent = Action.pause.pendingIntent
         val nextIntent = Action.next.pendingIntent
         val prevIntent = Action.previous.pendingIntent
+        val toggleLikeIntent = Action.toggleLike.pendingIntent
+        val toggleLoopIntent = Action.toggleLoop.pendingIntent
 
         val mediaMetadata = player.mediaMetadata
+        val isTrackLoopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
 
         val builder = if (isAtLeastAndroid8) {
             Notification.Builder(applicationContext, NotificationChannelId)
@@ -770,11 +1082,18 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 if (player.shouldBePlaying) pauseIntent else playIntent
             )
             .addAction(R.drawable.play_skip_forward, "Skip forward", nextIntent)
+            .addAction(
+                if (currentMediaLiked) R.drawable.heart else R.drawable.heart_outline,
+                if (currentMediaLiked) "Unlike" else "Like",
+                toggleLikeIntent
+            )
+            .addAction(
+                R.drawable.infinite,
+                if (isTrackLoopEnabled) "Looping track" else "Loop track",
+                toggleLoopIntent
+            )
 
-        bitmapProvider.load(mediaMetadata.artworkUri) { bitmap ->
-            maybeShowSongCoverInLockScreen()
-            notificationManager?.notify(NotificationId, builder.setLargeIcon(bitmap).build())
-        }
+        refreshCover(mediaMetadata.artworkUri)
 
         return builder.build()
     }
@@ -1019,6 +1338,78 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         var isLoadingRadio by mutableStateOf(false)
             private set
 
+        val radioSuggestions: StateFlow<List<MediaItem>>
+            get() = _radioSuggestions.asStateFlow()
+
+        val isLoadingSuggestions: StateFlow<Boolean>
+            get() = _isLoadingSuggestions.asStateFlow()
+
+        fun fetchRadioSuggestions(videoId: String, forceRefresh: Boolean = false) {
+            if (videoId.isBlank()) {
+                suggestionsJob?.cancel()
+                suggestionsJob = null
+                suggestionsRequestId++
+                _radioSuggestions.value = emptyList()
+                _isLoadingSuggestions.value = false
+                lastSuggestionsVideoId = null
+                return
+            }
+
+            if (!forceRefresh && lastSuggestionsVideoId == videoId &&
+                (_radioSuggestions.value.isNotEmpty() || suggestionsJob?.isActive == true)
+            ) {
+                return
+            }
+
+            val isNewVideo = lastSuggestionsVideoId != videoId
+            lastSuggestionsVideoId = videoId
+            val requestId = ++suggestionsRequestId
+            suggestionsJob?.cancel()
+            if (isNewVideo) {
+                _radioSuggestions.value = emptyList()
+            }
+            _isLoadingSuggestions.value = true
+
+            suggestionsJob = coroutineScope.launch(Dispatchers.Main) {
+                try {
+                    val items = withContext(Dispatchers.IO) {
+                        Innertube.nextPage(NextBody(videoId = videoId))
+                            ?.getOrNull()
+                            ?.itemsPage
+                            ?.items
+                    }
+                    if (requestId != suggestionsRequestId) return@launch
+                    val queuedIds = player.currentTimeline.mediaItems.mapTo(HashSet()) { it.mediaId }
+                    val filtered = filterUniqueSongItems(
+                        items = items,
+                        currentId = videoId,
+                        queuedIds = queuedIds
+                    ).map(Innertube.SongItem::asMediaItem)
+                    _radioSuggestions.value = filtered
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Ignore network failures cleanly
+                } finally {
+                    if (requestId == suggestionsRequestId) {
+                        _isLoadingSuggestions.value = false
+                    }
+                }
+            }
+        }
+
+        fun removeSuggestion(mediaId: String) {
+            _radioSuggestions.value = _radioSuggestions.value.filterNot { it.mediaId == mediaId }
+        }
+
+        fun clearSuggestions() {
+            suggestionsJob?.cancel()
+            suggestionsJob = null
+            suggestionsRequestId++
+            _isLoadingSuggestions.value = false
+            _radioSuggestions.value = emptyList()
+        }
+
         fun setBitmapListener(listener: ((Bitmap?) -> Unit)?) {
             bitmapProvider.listener = listener
         }
@@ -1057,8 +1448,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         private fun startRadio(endpoint: NavigationEndpoint.Endpoint.Watch?, justAdd: Boolean) {
             this@PlayerService.radioJob?.cancel()
+            this@PlayerService.radioJob = null
             radioJob?.cancel()
             radio = null
+            isAutoRadio = false
             YouTubeRadio(
                 endpoint?.videoId,
                 endpoint?.playlistId,
@@ -1067,26 +1460,34 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             ).let {
                 isLoadingRadio = true
                 radioJob = coroutineScope.launch(Dispatchers.Main) {
-                    if (justAdd) {
-                        player.addMediaItems(it.process().drop(1))
-                    } else {
-                        player.forcePlayFromBeginning(it.process())
+                    try {
+                        if (justAdd) {
+                            player.addMediaItems(it.process().drop(1))
+                        } else {
+                            player.forcePlayFromBeginning(it.process())
+                        }
+                        radio = it
+                    } finally {
+                        if (radioJob === coroutineContext[Job]) {
+                            isLoadingRadio = false
+                        }
                     }
-                    radio = it
-                    isLoadingRadio = false
                 }
             }
         }
 
         fun stopRadio() {
             isLoadingRadio = false
+            isAutoRadio = false
             this@PlayerService.radioJob?.cancel()
+            this@PlayerService.radioJob = null
             radioJob?.cancel()
+            radioJob = null
             radio = null
         }
     }
 
-    private class SessionCallback(private val player: Player) : MediaSession.Callback() {
+    private inner class SessionCallback(private val player: Player) : MediaSession.Callback() {
         override fun onPlay() = player.play()
         override fun onPause() = player.pause()
         override fun onSkipToPrevious() = runCatching(player::forceSeekToPrevious).let { }
@@ -1095,15 +1496,23 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         override fun onStop() = player.pause()
         override fun onRewind() = player.seekToDefaultPosition()
         override fun onSkipToQueueItem(id: Long) = runCatching { player.seekToDefaultPosition(id.toInt()) }.let { }
+        override fun onCustomAction(action: String, extras: Bundle?) {
+            when (action) {
+                ACTION_TOGGLE_LIKE -> toggleCurrentTrackLike()
+                ACTION_TOGGLE_LOOP -> toggleTrackLoop()
+            }
+        }
     }
 
-    private class NotificationActionReceiver(private val player: Player) : BroadcastReceiver() {
+    private inner class NotificationActionReceiver(private val player: Player) : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Action.pause.value -> player.pause()
                 Action.play.value -> player.play()
                 Action.next.value -> player.forceSeekToNext()
                 Action.previous.value -> player.forceSeekToPrevious()
+                Action.toggleLike.value -> toggleCurrentTrackLike()
+                Action.toggleLoop.value -> toggleTrackLoop()
             }
         }
     }
@@ -1130,6 +1539,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             val play = Action("it.vfsfitvnm.vimusic.play")
             val next = Action("it.vfsfitvnm.vimusic.next")
             val previous = Action("it.vfsfitvnm.vimusic.previous")
+            val toggleLike = Action("it.vfsfitvnm.vimusic.toggle_like")
+            val toggleLoop = Action("it.vfsfitvnm.vimusic.toggle_loop")
         }
     }
 
@@ -1139,5 +1550,16 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         const val SleepTimerNotificationId = 1002
         const val SleepTimerNotificationChannelId = "sleep_timer_channel_id"
+
+        const val SESSION_ACTIONS =
+            PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_STOP or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM or
+                PlaybackState.ACTION_SEEK_TO or
+                PlaybackState.ACTION_REWIND
     }
 }

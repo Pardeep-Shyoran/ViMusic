@@ -1,16 +1,26 @@
 package it.vfsfitvnm.vimusic
 
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,6 +30,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -40,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -52,6 +64,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -74,6 +89,8 @@ import it.vfsfitvnm.vimusic.ui.components.rememberBottomSheetState
 import it.vfsfitvnm.vimusic.ui.screens.albumRoute
 import it.vfsfitvnm.vimusic.ui.screens.artistRoute
 import it.vfsfitvnm.vimusic.ui.screens.home.HomeScreen
+import it.vfsfitvnm.vimusic.ui.screens.player.LocalOnEnterPipMode
+import it.vfsfitvnm.vimusic.ui.screens.player.PipPlayer
 import it.vfsfitvnm.vimusic.ui.screens.player.Player
 import it.vfsfitvnm.vimusic.ui.screens.playlistRoute
 import it.vfsfitvnm.vimusic.ui.styling.Appearance
@@ -84,14 +101,18 @@ import it.vfsfitvnm.vimusic.ui.styling.dynamicColorPaletteOf
 import it.vfsfitvnm.vimusic.ui.styling.typographyOf
 import it.vfsfitvnm.vimusic.utils.applyFontPaddingKey
 import it.vfsfitvnm.vimusic.utils.asMediaItem
+import it.vfsfitvnm.vimusic.utils.autoPipOnLeaveKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteModeKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteNameKey
 import it.vfsfitvnm.vimusic.utils.forcePlay
+import it.vfsfitvnm.vimusic.utils.forceSeekToNext
+import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
 import it.vfsfitvnm.vimusic.utils.getEnum
 import it.vfsfitvnm.vimusic.utils.intent
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid6
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid8
 import it.vfsfitvnm.vimusic.utils.preferences
+import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.thumbnailRoundnessKey
 import it.vfsfitvnm.vimusic.utils.useSystemFontKey
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +136,37 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     }
 
     private var binder by mutableStateOf<PlayerService.Binder?>(null)
+    private var isInPipMode by mutableStateOf(false)
+
+    private val supportsPip: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private val pipModeChangedListener = Consumer<PictureInPictureModeChangedInfo> { info ->
+        isInPipMode = info.isInPictureInPictureMode
+    }
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            val player = binder?.player ?: return
+            when (intent?.action) {
+                ACTION_PIP_PREVIOUS -> player.forceSeekToPrevious()
+                ACTION_PIP_PLAY_PAUSE -> {
+                    if (player.shouldBePlaying) {
+                        player.pause()
+                    } else {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        } else if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekToDefaultPosition()
+                        }
+                        player.play()
+                    }
+                }
+                ACTION_PIP_NEXT -> player.forceSeekToNext()
+            }
+        }
+    }
 
     override lateinit var persistMap: PersistMap
 
@@ -131,6 +183,25 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         persistMap = lastCustomNonConfigurationInstance as? PersistMap ?: PersistMap()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        isInPipMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            isInPictureInPictureMode
+        } else {
+            false
+        }
+        addOnPictureInPictureModeChangedListener(pipModeChangedListener)
+
+        val pipFilter = IntentFilter().apply {
+            addAction(ACTION_PIP_PREVIOUS)
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_NEXT)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            pipFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
 
         val launchedFromNotification = intent?.extras?.getBoolean("expandPlayerBottomSheet") == true
 
@@ -339,6 +410,8 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     }
                 }
 
+                val saveableStateHolder = rememberSaveableStateHolder()
+
                 CompositionLocalProvider(
                     LocalAppearance provides appearance,
                     LocalIndication provides rememberRipple(bounded = true),
@@ -346,25 +419,76 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     LocalShimmerTheme provides shimmerTheme,
                     LocalPlayerServiceBinder provides binder,
                     LocalPlayerAwareWindowInsets provides playerAwareWindowInsets,
-                    LocalLayoutDirection provides LayoutDirection.Ltr
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                    LocalOnEnterPipMode provides (if (supportsPip) ::enterPipMode else null)
                 ) {
-                    HomeScreen(
-                        onPlaylistUrl = { url ->
-                            onNewIntent(Intent.parseUri(url, 0))
+                    if (isInPipMode) {
+                        PipPlayer(binder = binder)
+                    } else {
+                        saveableStateHolder.SaveableStateProvider("main") {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                HomeScreen(
+                                    onPlaylistUrl = { url ->
+                                        onNewIntent(Intent.parseUri(url, 0))
+                                    }
+                                )
+
+                                Player(
+                                    layoutState = playerBottomSheetState,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                )
+
+                                BottomSheetMenu(
+                                    state = LocalMenuState.current,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                )
+                            }
                         }
-                    )
+                    }
+                }
 
-                    Player(
-                        layoutState = playerBottomSheetState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                    )
+                DisposableEffect(binder?.player) {
+                    if (!supportsPip) {
+                        return@DisposableEffect onDispose { }
+                    }
 
-                    BottomSheetMenu(
-                        state = LocalMenuState.current,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                    )
+                    updatePipParams()
+
+                    val prefListener =
+                        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                            if (key == autoPipOnLeaveKey || key == null) {
+                                updatePipParams()
+                            }
+                        }
+                    preferences.registerOnSharedPreferenceChangeListener(prefListener)
+
+                    val player = binder?.player
+                    val playerListener = if (player != null) {
+                        object : Player.Listener {
+                            override fun onEvents(player: Player, events: Player.Events) {
+                                if (events.containsAny(
+                                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                                        Player.EVENT_IS_PLAYING_CHANGED,
+                                        Player.EVENT_MEDIA_ITEM_TRANSITION
+                                    )
+                                ) {
+                                    updatePipParams()
+                                }
+                            }
+                        }.also(player::addListener)
+                    } else {
+                        null
+                    }
+
+                    onDispose {
+                        preferences.unregisterOnSharedPreferenceChangeListener(prefListener)
+                        if (player != null && playerListener != null) {
+                            player.removeListener(playerListener)
+                        }
+                    }
                 }
 
                 DisposableEffect(binder?.player) {
@@ -455,17 +579,121 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
     override fun onRetainCustomNonConfigurationInstance() = persistMap
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S &&
+            supportsPip &&
+            preferences.getBoolean(autoPipOnLeaveKey, false) &&
+            binder?.player?.shouldBePlaying == true
+        ) {
+            enterPipMode()
+        }
+    }
+
     override fun onStop() {
         unbindService(serviceConnection)
         super.onStop()
     }
 
     override fun onDestroy() {
+        removeOnPictureInPictureModeChangedListener(pipModeChangedListener)
+        runCatching { unregisterReceiver(pipActionReceiver) }
+
         if (!isChangingConfigurations) {
             persistMap.clear()
         }
 
         super.onDestroy()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(
+        shouldBePlaying: Boolean,
+        autoPipOnLeave: Boolean
+    ): PictureInPictureParams {
+        val previousPendingIntent = PendingIntent.getBroadcast(
+            this,
+            1,
+            Intent(ACTION_PIP_PREVIOUS).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val playPausePendingIntent = PendingIntent.getBroadcast(
+            this,
+            2,
+            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val nextPendingIntent = PendingIntent.getBroadcast(
+            this,
+            3,
+            Intent(ACTION_PIP_NEXT).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.play_skip_back),
+                "Previous",
+                "Previous",
+                previousPendingIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (shouldBePlaying) R.drawable.pause else R.drawable.play
+                ),
+                if (shouldBePlaying) "Pause" else "Play",
+                if (shouldBePlaying) "Pause" else "Play",
+                playPausePendingIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, R.drawable.play_skip_forward),
+                "Next",
+                "Next",
+                nextPendingIntent
+            )
+        )
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(1, 1))
+            .setActions(actions)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoPipOnLeave && shouldBePlaying)
+        }
+
+        return builder.build()
+    }
+
+    fun enterPipMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supportsPip) {
+            return
+        }
+        val player = binder?.player ?: return
+        runCatching {
+            enterPictureInPictureMode(
+                buildPipParams(
+                    shouldBePlaying = player.shouldBePlaying,
+                    autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, false)
+                )
+            )
+        }
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supportsPip) {
+            return
+        }
+        val shouldBePlaying = binder?.player?.shouldBePlaying == true
+        val autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, false)
+        runCatching {
+            setPictureInPictureParams(
+                buildPipParams(
+                    shouldBePlaying = shouldBePlaying,
+                    autoPipOnLeave = autoPipOnLeave
+                )
+            )
+        }
     }
 
     private fun setSystemBarAppearance(isDark: Boolean) {
@@ -483,6 +711,12 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             window.navigationBarColor =
                 (if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.2f)).toArgb()
         }
+    }
+
+    private companion object {
+        const val ACTION_PIP_PREVIOUS = "it.vfsfitvnm.vimusic.pip.PREVIOUS"
+        const val ACTION_PIP_PLAY_PAUSE = "it.vfsfitvnm.vimusic.pip.PLAY_PAUSE"
+        const val ACTION_PIP_NEXT = "it.vfsfitvnm.vimusic.pip.NEXT"
     }
 }
 

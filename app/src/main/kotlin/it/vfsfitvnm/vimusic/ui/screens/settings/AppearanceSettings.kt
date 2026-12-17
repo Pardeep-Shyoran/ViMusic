@@ -31,6 +31,7 @@ import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.applyFontPaddingKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteModeKey
 import it.vfsfitvnm.vimusic.utils.colorPaletteNameKey
+import it.vfsfitvnm.vimusic.utils.fullScreenLockscreenPlayerKey
 import it.vfsfitvnm.vimusic.utils.horizontalSwipeToCloseKey
 import it.vfsfitvnm.vimusic.utils.horizontalSwipeToRemoveItemKey
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid13
@@ -59,6 +60,10 @@ fun AppearanceSettings() {
     var applyFontPadding by rememberPreference(applyFontPaddingKey, false)
     var isShowingThumbnailInLockscreen by rememberPreference(
         isShowingThumbnailInLockscreenKey,
+        false
+    )
+    var fullScreenLockscreenPlayer by rememberPreference(
+        fullScreenLockscreenPlayerKey,
         false
     )
     var isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
@@ -133,11 +138,11 @@ fun AppearanceSettings() {
             onCheckedChange = { applyFontPadding = it }
         )
 
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "LOCKSCREEN")
+
         if (!isAtLeastAndroid13) {
-            SettingsGroupSpacer()
-
-            SettingsEntryGroupText(title = "LOCKSCREEN")
-
             SwitchSettingEntry(
                 title = "Show song cover",
                 text = "Use the playing song cover as the lockscreen wallpaper",
@@ -145,6 +150,13 @@ fun AppearanceSettings() {
                 onCheckedChange = { isShowingThumbnailInLockscreen = it }
             )
         }
+
+        SwitchSettingEntry(
+            title = "Full-screen lockscreen player",
+            text = "Show a full-screen player with animated seekbar on the lockscreen while playing",
+            isChecked = fullScreenLockscreenPlayer,
+            onCheckedChange = { fullScreenLockscreenPlayer = it }
+        )
 
         SettingsGroupSpacer()
 

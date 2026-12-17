@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -79,13 +80,21 @@ import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.collapsedPlayerProgressBar
 import it.vfsfitvnm.vimusic.ui.styling.elevatedBackground2
+import it.vfsfitvnm.vimusic.ui.styling.elevatedPlayerBarSurface
 import it.vfsfitvnm.vimusic.ui.styling.px
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_PITCH
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_SPEED
 import it.vfsfitvnm.vimusic.utils.DisposableListener
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
 import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
+import it.vfsfitvnm.vimusic.utils.formatPlaybackBadgeText
 import it.vfsfitvnm.vimusic.utils.horizontalSwipeToCloseKey
 import it.vfsfitvnm.vimusic.utils.isLandscape
+import it.vfsfitvnm.vimusic.utils.isPlaybackModified
 import it.vfsfitvnm.vimusic.utils.isShowingPrevButtonCollapsedKey
+import it.vfsfitvnm.vimusic.utils.medium
+import it.vfsfitvnm.vimusic.utils.playbackPitchKey
+import it.vfsfitvnm.vimusic.utils.playbackSpeedKey
 import it.vfsfitvnm.vimusic.utils.playerLayoutKey
 import it.vfsfitvnm.vimusic.utils.positionAndDurationState
 import it.vfsfitvnm.vimusic.utils.rememberPreference
@@ -96,6 +105,7 @@ import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.vimusic.utils.toast
 import it.vfsfitvnm.vimusic.utils.trackLoopEnabledKey
+import it.vfsfitvnm.vimusic.utils.volumeBoostKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.absoluteValue
 
@@ -121,6 +131,10 @@ fun Player(
     var trackLoopEnabled by rememberPreference(trackLoopEnabledKey, false)
     val isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
     val horizontalSwipeToClose by rememberPreference(horizontalSwipeToCloseKey, false)
+    val playbackSpeed by rememberPreference(playbackSpeedKey, DEFAULT_PLAYBACK_SPEED)
+    val playbackPitch by rememberPreference(playbackPitchKey, DEFAULT_PLAYBACK_PITCH)
+    val volumeBoost by rememberPreference(volumeBoostKey, 0)
+    val onEnterPipMode = LocalOnEnterPipMode.current
 
     var nullableMediaItem by remember {
         mutableStateOf(binder.player.currentMediaItem, neverEqualPolicy())
@@ -351,6 +365,14 @@ fun Player(
             mutableStateOf(false)
         }
 
+        var isShowingLyricsDialog by rememberSaveable {
+            mutableStateOf(false)
+        }
+
+        var isShowingPlaybackSettingsDialog by rememberSaveable {
+            mutableStateOf(false)
+        }
+
         var isShowingStatsForNerds by rememberSaveable {
             mutableStateOf(false)
         }
@@ -377,11 +399,12 @@ fun Player(
 
         val thumbnailContent: @Composable (modifier: Modifier) -> Unit = { modifier ->
             Thumbnail(
-                isShowingLyrics = isShowingLyrics,
+                isShowingLyrics = isShowingLyrics && !isShowingLyricsDialog,
                 onShowLyrics = { isShowingLyrics = it },
                 isShowingStatsForNerds = isShowingStatsForNerds,
                 onShowStatsForNerds = { isShowingStatsForNerds = it },
                 onDoubleTapLike = { if (likedAt == null) toggleLike() },
+                onExpandLyrics = { isShowingLyricsDialog = true },
                 modifier = modifier
                     .nestedScroll(layoutState.preUpPostDownNestedScrollConnection)
             )
@@ -471,26 +494,65 @@ fun Player(
                 }
             },
             afterContent = {
-                IconButton(
-                    icon = R.drawable.ellipsis_horizontal,
-                    color = colorPalette.text,
-                    onClick = {
-                        menuState.display {
-                            PlayerMenu(
-                                onDismiss = menuState::hide,
-                                mediaItem = mediaItem,
-                                binder = binder
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .padding(vertical = 8.dp)
-                        .size(20.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isPlaybackModified(playbackSpeed, playbackPitch, volumeBoost)) {
+                        BasicText(
+                            text = formatPlaybackBadgeText(playbackSpeed, playbackPitch, volumeBoost),
+                            style = typography.xxs.medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 96.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { isShowingPlaybackSettingsDialog = true }
+                                .background(colorPalette.elevatedPlayerBarSurface)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    IconButton(
+                        icon = R.drawable.ellipsis_horizontal,
+                        color = colorPalette.text,
+                        onClick = {
+                            menuState.display {
+                                PlayerMenu(
+                                    onDismiss = menuState::hide,
+                                    mediaItem = mediaItem,
+                                    binder = binder,
+                                    onShowLyrics = { isShowingLyricsDialog = true },
+                                    onShowPlaybackSettings = { isShowingPlaybackSettingsDialog = true },
+                                    onEnterPipMode = onEnterPipMode
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .padding(vertical = 8.dp)
+                            .size(20.dp)
+                    )
+                }
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
         )
+
+        if (isShowingLyricsDialog) {
+            LyricsDialog(
+                mediaId = mediaItem.mediaId,
+                mediaMetadataProvider = { mediaItem.mediaMetadata },
+                durationProvider = { binder.player.duration },
+                ensureSongInserted = { Database.insert(mediaItem) },
+                onDismiss = { isShowingLyricsDialog = false }
+            )
+        }
+
+        if (isShowingPlaybackSettingsDialog) {
+            PlaybackSettingsDialog(
+                onDismiss = { isShowingPlaybackSettingsDialog = false }
+            )
+        }
     }
 }
 
@@ -499,7 +561,10 @@ fun Player(
 private fun PlayerMenu(
     binder: PlayerService.Binder,
     mediaItem: MediaItem,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onShowLyrics: () -> Unit,
+    onShowPlaybackSettings: () -> Unit,
+    onEnterPipMode: (() -> Unit)?
 ) {
     val context = LocalContext.current
 
@@ -527,6 +592,9 @@ private fun PlayerMenu(
             }
         },
         onShowSleepTimer = {},
+        onShowLyrics = onShowLyrics,
+        onShowPlaybackSettings = onShowPlaybackSettings,
+        onEnterPipMode = onEnterPipMode,
         onDismiss = onDismiss
     )
 }

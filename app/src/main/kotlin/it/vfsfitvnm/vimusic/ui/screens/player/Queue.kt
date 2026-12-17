@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.ripple.rememberRipple
@@ -78,6 +80,7 @@ import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScr
 import it.vfsfitvnm.vimusic.ui.components.themed.IconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.Menu
 import it.vfsfitvnm.vimusic.ui.components.themed.MenuEntry
+import it.vfsfitvnm.vimusic.ui.components.themed.NonQueuedMediaItemMenu
 import it.vfsfitvnm.vimusic.ui.components.themed.QueuedMediaItemMenu
 import it.vfsfitvnm.vimusic.ui.components.themed.SecondaryTextButton
 import it.vfsfitvnm.vimusic.ui.components.themed.TextFieldDialog
@@ -92,10 +95,14 @@ import it.vfsfitvnm.vimusic.ui.styling.elevatedPlayerBarSurface
 import it.vfsfitvnm.vimusic.ui.styling.onOverlay
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.DisposableListener
+import it.vfsfitvnm.vimusic.utils.autoQueueRadioKey
+import it.vfsfitvnm.vimusic.utils.enqueue
+import it.vfsfitvnm.vimusic.utils.forcePlay
 import it.vfsfitvnm.vimusic.utils.horizontalSwipeToRemoveItemKey
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.queueLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.shuffleQueue
@@ -130,29 +137,43 @@ fun Queue(
         state = layoutState,
         modifier = modifier,
         collapsedContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            Box(
                 modifier = Modifier
                     .clip(shape)
                     .drawBehind { drawRect(backgroundColorProvider()) }
                     .fillMaxSize()
                     .padding(horizontalBottomPaddingValues)
             ) {
-                Spacer(modifier = Modifier.width(4.dp))
-                beforeContent()
-                Spacer(modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        beforeContent()
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        afterContent()
+                    }
+                }
 
                 Image(
                     painter = painterResource(R.drawable.playlist),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(colorPalette.text),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(18.dp)
                 )
-
-                Spacer(modifier = Modifier.weight(1f))
-                afterContent()
-                Spacer(modifier = Modifier.width(4.dp))
             }
         }
     ) {
@@ -163,7 +184,12 @@ fun Queue(
         val player = binder.player
 
         var queueLoopEnabled by rememberPreference(queueLoopEnabledKey, defaultValue = true)
+        var autoQueueRadio by rememberPreference(autoQueueRadioKey, defaultValue = false)
         val horizontalSwipeToRemoveItem by rememberPreference(horizontalSwipeToRemoveItemKey, defaultValue = false)
+        var isSuggestionsExpanded by rememberSaveable { mutableStateOf(true) }
+
+        val radioSuggestions by binder.radioSuggestions.collectAsState()
+        val isLoadingSuggestions by binder.isLoadingSuggestions.collectAsState()
 
         val menuState = LocalMenuState.current
 
@@ -211,6 +237,14 @@ fun Queue(
             onDragEnd = player::moveMediaItem,
             extraItemCount = 0
         )
+
+        LaunchedEffect(layoutState.isCollapsed, mediaItemIndex, windows) {
+            if (!layoutState.isCollapsed) {
+                player.currentMediaItem?.mediaId?.let { currentMediaId ->
+                    binder.fetchRadioSuggestions(currentMediaId)
+                }
+            }
+        }
 
         val rippleIndication = rememberRipple(bounded = false)
 
@@ -336,8 +370,8 @@ fun Queue(
                         )
                     }
 
-                    item {
-                        if (binder.isLoadingRadio) {
+                    if (binder.isLoadingRadio) {
+                        item(key = "radio_loading") {
                             Column(
                                 modifier = Modifier
                                     .shimmer()
@@ -350,6 +384,138 @@ fun Queue(
                                             .fillMaxWidth()
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    item(key = "radio_suggestions_header") {
+                        val currentMediaId = player.currentMediaItem?.mediaId
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            BasicText(
+                                text = "Radio suggestions",
+                                style = typography.s.semiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            if (radioSuggestions.isNotEmpty()) {
+                                SecondaryTextButton(
+                                    text = "Add all",
+                                    onClick = {
+                                        player.enqueue(radioSuggestions)
+                                        binder.clearSuggestions()
+                                    }
+                                )
+                            }
+
+                            IconButton(
+                                icon = R.drawable.sync,
+                                color = if (currentMediaId != null) colorPalette.text else colorPalette.textDisabled,
+                                enabled = currentMediaId != null,
+                                onClick = {
+                                    currentMediaId?.let {
+                                        binder.fetchRadioSuggestions(it, forceRefresh = true)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(all = 4.dp)
+                                    .size(18.dp)
+                            )
+
+                            IconButton(
+                                icon = if (isSuggestionsExpanded) R.drawable.chevron_up else R.drawable.chevron_down,
+                                color = colorPalette.text,
+                                onClick = { isSuggestionsExpanded = !isSuggestionsExpanded },
+                                modifier = Modifier
+                                    .padding(all = 4.dp)
+                                    .size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (isSuggestionsExpanded) {
+                        if (isLoadingSuggestions && radioSuggestions.isEmpty()) {
+                            items(
+                                count = 3,
+                                key = { "radio_suggestions_shimmer_$it" }
+                            ) { index ->
+                                SongItemPlaceholder(
+                                    thumbnailSizeDp = thumbnailSizeDp,
+                                    modifier = Modifier
+                                        .shimmer()
+                                        .alpha(1f - index * 0.125f)
+                                        .fillMaxWidth()
+                                )
+                            }
+                        } else if (radioSuggestions.isEmpty()) {
+                            item(key = "radio_suggestions_empty") {
+                                BasicText(
+                                    text = "No suggestions available",
+                                    style = typography.xs.secondary,
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
+                        } else {
+                            items(
+                                items = radioSuggestions,
+                                key = { "radio_suggestion_${it.mediaId}" }
+                            ) { item ->
+                                SongItem(
+                                    song = item,
+                                    thumbnailSizePx = thumbnailSizePx,
+                                    thumbnailSizeDp = thumbnailSizeDp,
+                                    trailingContent = {
+                                        IconButton(
+                                            icon = R.drawable.add,
+                                            color = colorPalette.text,
+                                            indication = rippleIndication,
+                                            onClick = {
+                                                binder.removeSuggestion(item.mediaId)
+                                                player.enqueue(item)
+                                            },
+                                            modifier = Modifier
+                                                .padding(all = 4.dp)
+                                                .size(18.dp)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .combinedClickable(
+                                            onLongClick = {
+                                                menuState.display {
+                                                    NonQueuedMediaItemMenu(
+                                                        mediaItem = item,
+                                                        onDismiss = menuState::hide
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                binder.removeSuggestion(item.mediaId)
+                                                if (player.mediaItemCount == 0) {
+                                                    player.forcePlay(item)
+                                                } else {
+                                                    val insertIndex = (player.currentMediaItemIndex + 1)
+                                                        .coerceIn(0, player.mediaItemCount)
+                                                    player.addMediaItem(insertIndex, item)
+                                                    player.seekToDefaultPosition(insertIndex)
+                                                    if (player.playbackState == Player.STATE_IDLE ||
+                                                        player.playbackState == Player.STATE_ENDED
+                                                    ) {
+                                                        player.prepare()
+                                                    }
+                                                    player.playWhenReady = true
+                                                }
+                                            }
+                                        )
+                                        .background(colorPalette.background1)
+                                )
                             }
                         }
                     }
@@ -371,7 +537,9 @@ fun Queue(
             }
 
 
-            Box(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .clickable(onClick = layoutState::collapseSoft)
                     .background(colorPalette.elevatedBackground2)
@@ -380,28 +548,41 @@ fun Queue(
                     .padding(horizontalBottomPaddingValues)
                     .height(64.dp)
             ) {
-                TextToggle(
-                    state = queueLoopEnabled,
-                    toggleState = { queueLoopEnabled = !queueLoopEnabled },
-                    name = "Queue loop",
-                    backgroundColor = colorPalette.elevatedPlayerBarSurface,
-                    modifier = Modifier.align(Alignment.CenterStart)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    TextToggle(
+                        state = queueLoopEnabled,
+                        toggleState = { queueLoopEnabled = !queueLoopEnabled },
+                        name = "Loop",
+                        backgroundColor = colorPalette.elevatedPlayerBarSurface
+                    )
+
+                    TextToggle(
+                        state = autoQueueRadio,
+                        toggleState = { autoQueueRadio = !autoQueueRadio },
+                        name = "Auto-radio",
+                        backgroundColor = colorPalette.elevatedPlayerBarSurface
+                    )
+                }
 
                 Image(
                     painter = painterResource(R.drawable.chevron_down),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(colorPalette.text),
                     modifier = Modifier
-                        .align(Alignment.Center)
                         .size(18.dp)
                 )
 
                 BasicText(
                     text = "${windows.size} songs",
                     style = typography.xxs.medium,
+                    maxLines = 1,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
                         .clip(RoundedCornerShape(16.dp))
                         .clickable {
                             val mediaItems = windows.map { it.mediaItem }

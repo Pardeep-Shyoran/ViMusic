@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.ui.screens.settings
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,19 +18,33 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
+import it.vfsfitvnm.vimusic.ui.screens.player.PlaybackSettingsDialog
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_PITCH
+import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_SPEED
+import it.vfsfitvnm.vimusic.utils.MIN_VOLUME_BOOST_MB
+import it.vfsfitvnm.vimusic.utils.autoPipOnLeaveKey
+import it.vfsfitvnm.vimusic.utils.formatPlaybackBadgeText
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid6
+import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid8
+import it.vfsfitvnm.vimusic.utils.isPlaybackModified
 import it.vfsfitvnm.vimusic.utils.persistentQueueKey
+import it.vfsfitvnm.vimusic.utils.pipShowLyricsKey
+import it.vfsfitvnm.vimusic.utils.playbackPitchKey
+import it.vfsfitvnm.vimusic.utils.playbackSpeedKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
 import it.vfsfitvnm.vimusic.utils.resumePlaybackWhenDeviceConnectedKey
 import it.vfsfitvnm.vimusic.utils.skipSilenceKey
 import it.vfsfitvnm.vimusic.utils.toast
+import it.vfsfitvnm.vimusic.utils.volumeBoostKey
 import it.vfsfitvnm.vimusic.utils.volumeNormalizationKey
 
 @ExperimentalAnimationApi
@@ -44,11 +59,24 @@ fun PlayerSettings() {
         resumePlaybackWhenDeviceConnectedKey,
         false
     )
+    var autoPipOnLeave by rememberPreference(autoPipOnLeaveKey, false)
+    var pipShowLyrics by rememberPreference(pipShowLyricsKey, true)
     var skipSilence by rememberPreference(skipSilenceKey, false)
     var volumeNormalization by rememberPreference(volumeNormalizationKey, false)
+    val playbackSpeed by rememberPreference(playbackSpeedKey, DEFAULT_PLAYBACK_SPEED)
+    val playbackPitch by rememberPreference(playbackPitchKey, DEFAULT_PLAYBACK_PITCH)
+    val volumeBoost by rememberPreference(volumeBoostKey, MIN_VOLUME_BOOST_MB)
+
+    var isShowingPlaybackSettingsDialog by rememberSaveable { mutableStateOf(false) }
 
     val activityResultLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+
+    if (isShowingPlaybackSettingsDialog) {
+        PlaybackSettingsDialog(
+            onDismiss = { isShowingPlaybackSettingsDialog = false }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -85,6 +113,26 @@ fun PlayerSettings() {
             )
         }
 
+        if (isAtLeastAndroid8 && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            SwitchSettingEntry(
+                title = "Auto-PiP on leave",
+                text = "Enter Picture-in-Picture automatically while playing",
+                isChecked = autoPipOnLeave,
+                onCheckedChange = {
+                    autoPipOnLeave = it
+                }
+            )
+
+            SwitchSettingEntry(
+                title = "Show lyrics in PiP",
+                text = "Display synchronized lyric line in Picture-in-Picture",
+                isChecked = pipShowLyrics,
+                onCheckedChange = {
+                    pipShowLyrics = it
+                }
+            )
+        }
+
         SettingsGroupSpacer()
 
         SettingsEntryGroupText(title = "AUDIO")
@@ -105,6 +153,18 @@ fun PlayerSettings() {
             onCheckedChange = {
                 volumeNormalization = it
             }
+        )
+
+        val playbackSummary = if (isPlaybackModified(playbackSpeed, playbackPitch, volumeBoost)) {
+            formatPlaybackBadgeText(playbackSpeed, playbackPitch, volumeBoost)
+        } else {
+            "Default (1.0x)"
+        }
+
+        SettingsEntry(
+            title = "Playback speed, pitch & boost",
+            text = playbackSummary,
+            onClick = { isShowingPlaybackSettingsDialog = true }
         )
 
         SettingsEntry(

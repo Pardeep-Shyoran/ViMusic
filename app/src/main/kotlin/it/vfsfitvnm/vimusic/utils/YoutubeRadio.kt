@@ -14,12 +14,21 @@ data class YouTubeRadio(
     private val videoId: String? = null,
     private var playlistId: String? = null,
     private var playlistSetVideoId: String? = null,
-    private var parameters: String? = null
+    private var parameters: String? = null,
+    private val initialSeenIds: Set<String> = emptySet()
 ) {
     private var nextContinuation: String? = null
     private var hasInitialized = false
-    private val seenMediaIds = HashSet<String>()
+    private val seenMediaIds = HashSet<String>(initialSeenIds)
     private val mutex = Mutex()
+
+    fun seedSeenIds(ids: Collection<String>) {
+        synchronized(seenMediaIds) {
+            ids.forEach { id ->
+                if (id.isNotBlank()) seenMediaIds.add(id)
+            }
+        }
+    }
 
     suspend fun process(): List<MediaItem> = mutex.withLock {
         val continuation = nextContinuation
@@ -52,9 +61,10 @@ data class YouTubeRadio(
 
         result?.getOrNull()?.let { songsPage ->
             hasInitialized = true
-            mediaItems = songsPage.items
-                ?.map(Innertube.SongItem::asMediaItem)
-                ?.filter { seenMediaIds.add(it.mediaId) }
+            val uniqueSongs = synchronized(seenMediaIds) {
+                filterUniqueSongItems(songsPage.items, seenIds = seenMediaIds)
+            }
+            mediaItems = uniqueSongs.map(Innertube.SongItem::asMediaItem)
             nextContinuation = songsPage.continuation?.takeUnless { continuation == it }
         }
 

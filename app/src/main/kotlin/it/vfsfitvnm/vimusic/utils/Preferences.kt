@@ -47,6 +47,15 @@ const val showRemainingKey = "showRemaining"
 const val isShowingPrevButtonCollapsedKey = "isShowingPrevButtonCollapsed"
 const val horizontalSwipeToCloseKey = "horizontalSwipeToClose"
 const val horizontalSwipeToRemoveItemKey = "horizontalSwipeToRemoveItem"
+const val lyricsFontSizeKey = "lyricsFontSize"
+const val playbackSpeedKey = "playbackSpeed"
+const val playbackPitchKey = "playbackPitch"
+const val linkSpeedAndPitchKey = "linkSpeedAndPitch"
+const val volumeBoostKey = "volumeBoost"
+const val autoQueueRadioKey = "autoQueueRadio"
+const val autoPipOnLeaveKey = "autoPipOnLeave"
+const val pipShowLyricsKey = "pipShowLyrics"
+const val fullScreenLockscreenPlayerKey = "fullScreenLockscreenPlayer"
 
 inline fun <reified T : Enum<T>> SharedPreferences.getEnum(
     key: String,
@@ -116,6 +125,34 @@ fun rememberPreference(key: String, defaultValue: Int): MutableState<Int> {
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         val current = preferences.getInt(key, defaultValue)
+        if (state.value != current) state.value = current
+        onDispose {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+
+    return state
+}
+
+@Composable
+fun rememberPreference(key: String, defaultValue: Float): MutableState<Float> {
+    val context = LocalContext.current
+    val state = remember(context, key) {
+        mutableStatePreferenceOf(context.preferences.getFloat(key, defaultValue)) {
+            context.preferences.edit { putFloat(key, it) }
+        }
+    }
+
+    DisposableEffect(context, key) {
+        val preferences = context.preferences
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
+            if (changedKey == key || changedKey == null) {
+                val updated = prefs.getFloat(key, defaultValue)
+                if (state.value != updated) state.value = updated
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        val current = preferences.getFloat(key, defaultValue)
         if (state.value != current) state.value = current
         onDispose {
             preferences.unregisterOnSharedPreferenceChangeListener(listener)

@@ -77,7 +77,8 @@ fun Thumbnail(
     isShowingStatsForNerds: Boolean,
     onShowStatsForNerds: (Boolean) -> Unit,
     onDoubleTapLike: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExpandLyrics: (() -> Unit)? = null
 ) {
     val binder = LocalPlayerServiceBinder.current
     val player = binder?.player ?: return
@@ -260,6 +261,7 @@ fun Thumbnail(
                 size = thumbnailSizeDp,
                 mediaMetadataProvider = currentWindow.mediaItem::mediaMetadata,
                 durationProvider = player::getDuration,
+                onExpand = onExpandLyrics,
             )
 
             StatsForNerds(

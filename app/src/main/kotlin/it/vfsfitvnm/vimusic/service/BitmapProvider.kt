@@ -13,14 +13,17 @@ import it.vfsfitvnm.vimusic.utils.thumbnail
 
 context(Context)
 class BitmapProvider(
-    private val bitmapSize: Int,
+    bitmapSize: Int,
     private val colorProvider: (isSystemInDarkMode: Boolean) -> Int
 ) {
+    val size: Int = bitmapSize.coerceIn(512, 1024)
+
     var lastUri: Uri? = null
         private set
 
     var lastBitmap: Bitmap? = null
     private var lastIsSystemInDarkMode = false
+    private var completedUri: Uri? = null
 
     private var lastEnqueued: Disposable? = null
 
@@ -48,31 +51,55 @@ class BitmapProvider(
         lastIsSystemInDarkMode = isSystemInDarkMode
 
         defaultBitmap =
-            Bitmap.createBitmap(bitmapSize, bitmapSize, Bitmap.Config.ARGB_8888).applyCanvas {
+            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).applyCanvas {
                 drawColor(colorProvider(isSystemInDarkMode))
             }
 
         return lastBitmap == null
     }
 
+    fun clear() {
+        lastEnqueued?.dispose()
+        lastEnqueued = null
+        lastUri = null
+        lastBitmap = null
+        completedUri = null
+        listener?.invoke(null)
+    }
+
     fun load(uri: Uri?, onDone: (Bitmap) -> Unit) {
-        if (lastUri == uri) return
+        if (uri == null) {
+            if (lastUri != null || lastBitmap != null) {
+                clear()
+            }
+            return
+        }
+
+        val hasActiveRequest = lastEnqueued?.isDisposed == false
+        if (lastUri == uri && (completedUri == uri || hasActiveRequest)) return
 
         lastEnqueued?.dispose()
         lastUri = uri
+        lastBitmap = null
+        completedUri = null
 
         lastEnqueued = applicationContext.imageLoader.enqueue(
             ImageRequest.Builder(applicationContext)
-                .data(uri.thumbnail(bitmapSize))
+                .data(uri.thumbnail(size))
+                .size(size)
                 .allowHardware(false)
                 .listener(
                     onError = { _, _ ->
+                        if (lastUri != uri) return@listener
                         lastBitmap = null
+                        completedUri = uri
                         onDone(bitmap)
                         listener?.invoke(lastBitmap)
                     },
                     onSuccess = { _, result ->
-                        lastBitmap = (result.drawable as BitmapDrawable).bitmap
+                        if (lastUri != uri) return@listener
+                        lastBitmap = (result.drawable as? BitmapDrawable)?.bitmap
+                        completedUri = uri
                         onDone(bitmap)
                         listener?.invoke(lastBitmap)
                     }
