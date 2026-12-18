@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic
 
+import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -21,6 +22,7 @@ import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.LinearEasing
@@ -62,6 +64,7 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
@@ -112,6 +115,7 @@ import it.vfsfitvnm.vimusic.utils.getEnum
 import it.vfsfitvnm.vimusic.utils.intent
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid6
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid8
+import it.vfsfitvnm.vimusic.utils.notificationPermissionRequestedKey
 import it.vfsfitvnm.vimusic.utils.preferences
 import it.vfsfitvnm.vimusic.utils.shouldBePlaying
 import it.vfsfitvnm.vimusic.utils.thumbnailRoundnessKey
@@ -149,27 +153,39 @@ internal fun validateYouTubePlaylistOrChannelId(id: String?): String? {
     return trimmed.takeIf { SAFE_YOUTUBE_ID_REGEX.matches(it) }
 }
 
-internal fun parseSafeDeepLinkIntent(url: String): Intent? {
+internal fun extractSafeDeepLinkUrl(
+    url: String,
+    intentDataExtractor: (String) -> String? = { raw ->
+        runCatching {
+            Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).dataString
+        }.getOrNull()
+    }
+): String? {
     val trimmed = url.trim()
     if (trimmed.isEmpty()) return null
 
-    validateYouTubeHttpsUrl(trimmed)?.let { safeUrl ->
-        return Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
+    validateYouTubeHttpsUrl(trimmed)?.let { return it }
+
+    if (!trimmed.startsWith("intent://", ignoreCase = true)) {
+        return null
     }
 
-    val parsed = runCatching {
-        Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
-    }.getOrNull() ?: return null
+    val extractedData = intentDataExtractor(trimmed) ?: return null
+    return validateYouTubeHttpsUrl(extractedData)
+}
 
-    parsed.addCategory(Intent.CATEGORY_BROWSABLE)
-    parsed.component = null
-    parsed.selector = null
-
-    val safeData = validateYouTubeHttpsUrl(parsed.dataString) ?: return null
-    parsed.data = safeData.toUri()
-    return parsed
+internal fun parseSafeDeepLinkIntent(
+    url: String,
+    intentDataExtractor: (String) -> String? = { raw ->
+        runCatching {
+            Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).dataString
+        }.getOrNull()
+    }
+): Intent? {
+    val safeUrl = extractSafeDeepLinkUrl(url, intentDataExtractor) ?: return null
+    return Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+    }
 }
 
 class MainActivity : ComponentActivity(), PersistMapOwner {
@@ -187,6 +203,12 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
     private var binder by mutableStateOf<PlayerService.Binder?>(null)
     private var isInPipMode by mutableStateOf(false)
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        preferences.edit { putBoolean(notificationPermissionRequestedKey, true) }
+    }
 
     private val supportsPip: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -567,6 +589,23 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         }
 
         handleDeepLinkIntent(intent)
+        requestNotificationPermissionIfNeeded()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (preferences.getBoolean(notificationPermissionRequestedKey, false)) {
+            return
+        }
+        preferences.edit { putBoolean(notificationPermissionRequestedKey, true) }
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -29,6 +29,7 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.models.Album
@@ -53,19 +54,26 @@ internal fun sha256Hex(bytes: ByteArray): String {
     return digest.joinToString(separator = "") { "%02x".format(it) }
 }
 
-internal fun parseAllowedMediaBrowserCallers(parser: XmlPullParser): Map<String, Set<String>> {
+internal fun parseAllowedMediaBrowserCallers(
+    parser: XmlPullParser,
+    includeDebugCallers: Boolean = false
+): Map<String, Set<String>> {
     val allowed = mutableMapOf<String, MutableSet<String>>()
     var eventType = parser.eventType
     while (eventType != XmlPullParser.END_DOCUMENT) {
         if (eventType == XmlPullParser.START_TAG && parser.name == "signing_certificate") {
-            val pkg = parser.getAttributeValue(null, "package")?.trim().orEmpty()
-            val sha256 = parser.getAttributeValue(null, "sha256")
-                ?.replace(":", "")
-                ?.trim()
-                ?.lowercase()
-                .orEmpty()
-            if (pkg.isNotEmpty() && sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
-                allowed.getOrPut(pkg) { mutableSetOf() }.add(sha256)
+            val releaseAttr = parser.getAttributeValue(null, "release")?.trim()
+            val isReleaseEntry = releaseAttr == null || releaseAttr.equals("true", ignoreCase = true)
+            if (isReleaseEntry || includeDebugCallers) {
+                val pkg = parser.getAttributeValue(null, "package")?.trim().orEmpty()
+                val sha256 = parser.getAttributeValue(null, "sha256")
+                    ?.replace(":", "")
+                    ?.trim()
+                    ?.lowercase()
+                    .orEmpty()
+                if (pkg.isNotEmpty() && sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    allowed.getOrPut(pkg) { mutableSetOf() }.add(sha256)
+                }
             }
         }
         eventType = parser.next()
@@ -105,7 +113,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         allowedCallers = runCatching {
             val parser = resources.getXml(R.xml.allowed_media_browser_callers)
             try {
-                parseAllowedMediaBrowserCallers(parser)
+                parseAllowedMediaBrowserCallers(parser, includeDebugCallers = BuildConfig.DEBUG)
             } finally {
                 parser.close()
             }
@@ -584,11 +592,13 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
                         val (songs, _) = resolveSongsForMediaId(item.mediaId, binder?.cache)
                         if (songs.isNotEmpty()) {
                             resolved.addAll(songs.map(Song::asMediaItem))
-                        } else if (item.localConfiguration != null) {
-                            resolved.add(item)
                         }
                     }
-                    future.set(resolved)
+                    if (mediaItems.isNotEmpty() && resolved.isEmpty()) {
+                        future.setException(IllegalArgumentException("No resolvable media items"))
+                    } else {
+                        future.set(resolved)
+                    }
                 } catch (e: CancellationException) {
                     future.cancel(false)
                     throw e
@@ -631,15 +641,19 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
 
                     val resolved = mediaItems.flatMap { item ->
                         val (songs, _) = resolveSongsForMediaId(item.mediaId, binder?.cache)
-                        if (songs.isNotEmpty()) songs.map(Song::asMediaItem) else listOf(item)
+                        songs.map(Song::asMediaItem)
                     }
-                    future.set(
-                        MediaSession.MediaItemsWithStartPosition(
-                            resolved,
-                            startIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)),
-                            startPositionMs
+                    if (mediaItems.isNotEmpty() && resolved.isEmpty()) {
+                        future.setException(IllegalArgumentException("No resolvable media items"))
+                    } else {
+                        future.set(
+                            MediaSession.MediaItemsWithStartPosition(
+                                resolved,
+                                startIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)),
+                                startPositionMs
+                            )
                         )
-                    )
+                    }
                 } catch (e: CancellationException) {
                     future.cancel(false)
                     throw e

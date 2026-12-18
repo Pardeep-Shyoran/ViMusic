@@ -9,7 +9,10 @@ import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.grack.nanojson.JsonObject
 import com.grack.nanojson.JsonParser
 import com.grack.nanojson.JsonWriter
@@ -24,6 +27,7 @@ import org.schabi.newpipe.extractor.services.youtube.InnertubeClientRequestInfo
 import org.schabi.newpipe.extractor.services.youtube.PoTokenProvider
 import org.schabi.newpipe.extractor.services.youtube.PoTokenResult
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -174,8 +178,31 @@ private class WebViewPoTokenGenerator private constructor(
             blockNetworkLoads = true
             allowFileAccess = false
             allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            domStorageEnabled = false
         }
         webView.addJavascriptInterface(this, JS_INTERFACE)
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean = true
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse = WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                403,
+                "Forbidden",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0))
+            )
+        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                 if (consoleMessage.message().contains("Uncaught")) {
@@ -231,7 +258,7 @@ private class WebViewPoTokenGenerator private constructor(
         try {
             val responseBody = botguardPost(
                 "https://www.youtube.com/api/jnn/v1/GenerateIT",
-                "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]"
+                buildBotguardGenerateItRequestBody(REQUEST_KEY, botguardResponse)
             )
             val (integrityToken, expiresInSeconds) = parseIntegrityTokenData(responseBody)
             expiresAtMs = System.currentTimeMillis() + (expiresInSeconds - 600).coerceAtLeast(60) * 1000
@@ -253,8 +280,15 @@ private class WebViewPoTokenGenerator private constructor(
     @JavascriptInterface
     @Suppress("UnusedParameter")
     fun onObtainPoTokenResult(identifier: String, poTokenU8: String) {
+        val result = runCatching { u8ToBase64(poTokenU8) }
         synchronized(tokenLock) {
-            tokenResult = u8ToBase64(poTokenU8)
+            result.onSuccess { encoded ->
+                tokenResult = encoded
+                tokenError = null
+            }.onFailure { error ->
+                tokenResult = null
+                tokenError = error
+            }
             tokenLatch?.countDown()
         }
     }
@@ -451,9 +485,29 @@ private fun parseIntegrityTokenData(rawIntegrityTokenData: String): Pair<String,
 
 private fun stringToU8(identifier: String): String = newUint8Array(identifier.toByteArray())
 
+internal fun buildBotguardGenerateItRequestBody(
+    requestKey: String,
+    botguardResponse: String
+): String = "[ ${JsonWriter.string(requestKey)}, ${JsonWriter.string(botguardResponse)} ]"
+
+internal fun parsePoTokenU8Bytes(poToken: String): ByteArray {
+    val trimmed = poToken.trim()
+    require(trimmed.isNotEmpty()) { "poTokenU8 is empty" }
+    val parts = trimmed.split(",")
+    val bytes = ByteArray(parts.size)
+    for (i in parts.indices) {
+        val part = parts[i].trim()
+        val value = part.toIntOrNull()
+            ?: throw IllegalArgumentException("Invalid poToken byte at index $i: '$part'")
+        require(value in 0..255) { "poToken byte out of range at index $i: $value" }
+        bytes[i] = value.toByte()
+    }
+    return bytes
+}
+
 private fun u8ToBase64(poToken: String): String =
     Base64.encodeToString(
-        poToken.split(",").map { it.toInt().toByte() }.toByteArray(),
+        parsePoTokenU8Bytes(poToken),
         Base64.NO_WRAP or Base64.URL_SAFE
     ).trimEnd('=')
 
