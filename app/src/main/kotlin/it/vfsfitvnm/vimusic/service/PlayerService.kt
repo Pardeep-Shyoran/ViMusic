@@ -50,14 +50,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -72,10 +65,6 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorCha
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ExtractorsFactory
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.bodies.NextBody
@@ -86,6 +75,9 @@ import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.MainActivity
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.enums.ExoPlayerDiskCacheMaxSize
+import it.vfsfitvnm.vimusic.extractor.NewPipeAudioResult
+import it.vfsfitvnm.vimusic.extractor.NewPipeExtractorClient
+import it.vfsfitvnm.vimusic.extractor.extractYouTubeVideoId
 import it.vfsfitvnm.vimusic.models.Event
 import it.vfsfitvnm.vimusic.models.QueuedMediaItem
 import it.vfsfitvnm.vimusic.models.Song
@@ -146,15 +138,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
@@ -204,19 +195,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private var screenOffReceiver: BroadcastReceiver? = null
 
     private val mediaItemsById = ConcurrentHashMap<String, MediaItem>()
-    private val streamCache = ConcurrentHashMap<String, CachedStream>()
-    private val cachedItagByVideo = ConcurrentHashMap<String, Int>()
-    private val failedClientsByVideo = ConcurrentHashMap<String, MutableSet<String>>()
-    private val lastClientByVideo = ConcurrentHashMap<String, String>()
-
-    private data class CachedStream(
-        val uri: Uri,
-        val userAgent: String?,
-        val clientName: String?,
-        val expiresAtMs: Long,
-        val itag: Int,
-        val mimeType: String,
-    )
+    private val refreshedMetadataIds = ConcurrentHashMap.newKeySet<String>()
+    private val playbackRetryController = PlaybackRetryController()
+    private lateinit var mediaSourceFactory: NewPipeAudioMediaSourceFactory
+    private var retryJob: Job? = null
+    private var preloadJob: Job? = null
 
     override val notificationId: Int
         get() = NotificationId
@@ -232,6 +215,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         super.onCreate()
 
         bitmapProvider = BitmapProvider(
+            context = this,
             bitmapSize = (256 * resources.displayMetrics.density).roundToInt().coerceIn(512, 1024),
             colorProvider = { isSystemInDarkMode ->
                 if (isSystemInDarkMode) Color.BLACK else Color.WHITE
@@ -248,31 +232,17 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         isShowingThumbnailInLockscreen =
             preferences.getBoolean(isShowingThumbnailInLockscreenKey, false)
 
-        val cacheEvictor = when (val size =
-            preferences.getEnum(exoPlayerDiskCacheMaxSizeKey, ExoPlayerDiskCacheMaxSize.`2GB`)) {
-            ExoPlayerDiskCacheMaxSize.Unlimited -> NoOpCacheEvictor()
-            else -> LeastRecentlyUsedCacheEvictor(size.bytes)
-        }
+        cache = sharedCache(this)
+        NewPipeExtractorClient.ensureInitialized(this)
+        mediaSourceFactory = NewPipeAudioMediaSourceFactory(
+            context = this,
+            cache = cache,
+            upstreamHttpFactory = PlatformTransportFactory.createPlaybackHttpDataSourceFactory(this),
+            isReadOnlyCache = { false },
+            onStreamResolved = ::handleResolvedStream
+        )
 
-        // TODO: Remove in a future release
-        val directory = cacheDir.resolve("exoplayer").also { directory ->
-            if (directory.exists()) return@also
-
-            directory.mkdir()
-
-            cacheDir.listFiles()?.forEach { file ->
-                if (file.isDirectory && file.name.length == 1 && file.name.isDigitsOnly() || file.extension == "uid") {
-                    if (!file.renameTo(directory.resolve(file.name))) {
-                        file.deleteRecursively()
-                    }
-                }
-            }
-
-            filesDir.resolve("coil").deleteRecursively()
-        }
-        cache = SimpleCache(directory, cacheEvictor, StandaloneDatabaseProvider(this))
-
-        player = ExoPlayer.Builder(this, createRendersFactory(), createMediaSourceFactory())
+        player = ExoPlayer.Builder(this, createRendersFactory(), mediaSourceFactory)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setAudioAttributes(
@@ -335,6 +305,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onDestroy() {
+        retryJob?.cancel()
+        retryJob = null
+        preloadJob?.cancel()
+        preloadJob = null
         radioJob?.cancel()
         radioJob = null
         suggestionsJob?.cancel()
@@ -357,7 +331,6 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         mediaSession.isActive = false
         mediaSession.release()
-        cache.release()
 
         releaseLoudnessEnhancer()
 
@@ -407,11 +380,19 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        mediaItem?.let { mediaItemsById[it.mediaId] = it }
+        retryJob?.cancel()
+        retryJob = null
+        mediaItem?.let {
+            mediaItemsById[it.mediaId] = it
+            extractYouTubeVideoId(it.mediaId)?.let { normalizedId ->
+                mediaItemsById[normalizedId] = it
+            }
+        }
         observeLikedState(mediaItem?.mediaId)
         maybeRecoverPlaybackError()
         maybeUpdateAudioEnhancement()
         maybeProcessRadio()
+        scheduleNextTrackPreload()
 
         if (mediaItem == null) {
             bitmapProvider.clear()
@@ -431,29 +412,37 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
-        if (playbackState == Player.STATE_ENDED) {
-            player.currentMediaItem?.mediaId?.let(failedClientsByVideo::remove)
+        if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+            player.currentMediaItem?.mediaId?.let { id ->
+                playbackRetryController.reset(extractYouTubeVideoId(id) ?: id)
+            }
         }
     }
 
     override fun onPlayerError(error: PlaybackException) {
-        val httpError = generateSequence<Throwable>(error) { it.cause }
-            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-            .firstOrNull()
-
-        if (httpError != null && (httpError.responseCode == 403 || httpError.responseCode == 410)) {
-            val mediaId = httpError.dataSpec.key ?: player.currentMediaItem?.mediaId ?: return
-            val cached = streamCache.remove(mediaId)
-            val clientName = cached?.clientName ?: lastClientByVideo[mediaId]
-            val failedSet = failedClientsByVideo.getOrPut(mediaId) { ConcurrentHashMap.newKeySet() }
-            val added = clientName?.let(failedSet::add) ?: false
-            if (added && failedSet.size < 4) {
+        val rawId = player.currentMediaItem?.mediaId ?: return
+        val mediaId = extractYouTubeVideoId(rawId) ?: rawId
+        val plan = playbackRetryController.nextPlanOrNull(mediaId, error) ?: return
+        mediaSourceFactory.invalidatePreloadedStream(mediaId)
+        retryJob?.cancel()
+        retryJob = coroutineScope.launch(Dispatchers.Main) {
+            delay(plan.delayMs)
+            val currentId = player.currentMediaItem?.mediaId?.let { extractYouTubeVideoId(it) ?: it }
+            if (currentId == mediaId && player.playerError != null) {
                 player.prepare()
-            } else {
-                failedClientsByVideo.remove(mediaId)
             }
-        } else {
-            player.currentMediaItem?.mediaId?.let(failedClientsByVideo::remove)
+        }
+    }
+
+    private fun scheduleNextTrackPreload() {
+        val nextIndex = player.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET) return
+        val nextItem = player.getMediaItemAt(nextIndex)
+        val nextId = extractYouTubeVideoId(nextItem.mediaId) ?: return
+        if (isStreamFullyCached(cache, nextId)) return
+        preloadJob?.cancel()
+        preloadJob = coroutineScope.launch(Dispatchers.IO) {
+            mediaSourceFactory.preloadAudioStream(nextId)
         }
     }
 
@@ -483,11 +472,15 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun updateMediaItemsCache(timeline: Timeline) {
-        val currentIds = HashSet<String>(timeline.windowCount)
+        val currentIds = HashSet<String>(timeline.windowCount * 2)
         for (index in 0 until timeline.windowCount) {
             val mediaItem = timeline.getWindow(index, Timeline.Window()).mediaItem
             mediaItemsById[mediaItem.mediaId] = mediaItem
             currentIds.add(mediaItem.mediaId)
+            extractYouTubeVideoId(mediaItem.mediaId)?.let { normalizedId ->
+                mediaItemsById[normalizedId] = mediaItem
+                currentIds.add(normalizedId)
+            }
         }
         for (key in mediaItemsById.keys) {
             if (key !in currentIds) {
@@ -595,27 +588,44 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         if (!isPersistentQueueEnabled) return
 
         query {
-            val queuedSong = Database.queue()
+            val queuedEntries = Database.queue()
             Database.clearQueue()
 
-            if (queuedSong.isEmpty()) return@query
+            val validEntries = queuedEntries.mapNotNull { entry ->
+                entry.mediaItem?.let { item -> item to entry.position }
+            }
+            if (validEntries.isEmpty()) return@query
 
-            val index = queuedSong.indexOfFirst { it.position != null }.coerceAtLeast(0)
-
-            runBlocking(Dispatchers.Main) {
-                val restoredItems = queuedSong.map { mediaItem ->
-                    mediaItem.mediaItem.buildUpon()
-                        .setUri(mediaItem.mediaItem.mediaId)
-                        .setCustomCacheKey(mediaItem.mediaItem.mediaId)
-                        .build().apply {
-                            mediaMetadata.extras?.putBoolean("isFromPersistentQueue", true)
-                        }
+            val index = validEntries.indexOfFirst { it.second != null }.coerceAtLeast(0)
+            val restorePosition = validEntries[index].second ?: C.TIME_UNSET
+            val restoredItems = validEntries.map { (item, _) ->
+                val normalizedId = extractYouTubeVideoId(item.mediaId) ?: item.mediaId
+                val updatedExtras = Bundle(item.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                    putBoolean("isFromPersistentQueue", true)
                 }
-                restoredItems.forEach { mediaItemsById[it.mediaId] = it }
+                item.buildUpon()
+                    .setUri(normalizedId)
+                    .setCustomCacheKey(normalizedId)
+                    .setMediaMetadata(
+                        item.mediaMetadata.buildUpon()
+                            .setExtras(updatedExtras)
+                            .build()
+                    )
+                    .build()
+            }
+
+            coroutineScope.launch(Dispatchers.Main) {
+                if (player.mediaItemCount > 0) return@launch
+                restoredItems.forEach {
+                    mediaItemsById[it.mediaId] = it
+                    extractYouTubeVideoId(it.mediaId)?.let { normalizedId ->
+                        mediaItemsById[normalizedId] = it
+                    }
+                }
                 player.setMediaItems(
                     restoredItems,
                     index,
-                    queuedSong[index].position ?: C.TIME_UNSET
+                    restorePosition
                 )
                 player.prepare()
 
@@ -1037,12 +1047,12 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     override fun notification(): Notification? {
         if (player.currentMediaItem == null) return null
 
-        val playIntent = Action.play.pendingIntent
-        val pauseIntent = Action.pause.pendingIntent
-        val nextIntent = Action.next.pendingIntent
-        val prevIntent = Action.previous.pendingIntent
-        val toggleLikeIntent = Action.toggleLike.pendingIntent
-        val toggleLoopIntent = Action.toggleLoop.pendingIntent
+        val playIntent = Action.play.pendingIntent(this)
+        val pauseIntent = Action.pause.pendingIntent(this)
+        val nextIntent = Action.next.pendingIntent(this)
+        val prevIntent = Action.previous.pendingIntent(this)
+        val toggleLikeIntent = Action.toggleLike.pendingIntent(this)
+        val toggleLoopIntent = Action.toggleLoop.pendingIntent(this)
 
         val mediaMetadata = player.mediaMetadata
         val isTrackLoopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
@@ -1134,165 +1144,77 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun createCacheDataSource(): DataSource.Factory {
-        return CacheDataSource.Factory().setCache(cache).apply {
-            setUpstreamDataSourceFactory(
-                DefaultHttpDataSource.Factory()
-                    .setConnectTimeoutMs(16000)
-                    .setReadTimeoutMs(8000)
-                    .setAllowCrossProtocolRedirects(true)
-            )
+    private fun handleResolvedStream(mediaId: String, result: NewPipeAudioResult) {
+        val audioStream = result.audioStream
+        val videoStream = result.videoStream
+        val itag = audioStream?.itag ?: videoStream?.itag
+        val mimeType = audioStream?.format?.mimeType
+            ?: videoStream?.format?.mimeType
+            ?: if (videoStream != null) "video/mp4" else "audio/webm"
+        val bitrate = (audioStream?.averageBitrate?.takeIf { it > 0 }
+            ?: audioStream?.bitrate?.takeIf { it > 0 }
+            ?: videoStream?.bitrate?.takeIf { it > 0 })?.toLong()
+        val contentLength = audioStream?.itagItem?.contentLength?.takeIf { it > 0 }
+        val approxDurationMs = audioStream?.itagItem?.approxDurationMs?.takeIf { it > 0 }
+            ?: (result.streamInfo.duration * 1000L).takeIf { it > 0 }
+        val mediaItem = mediaItemsById[mediaId]
+
+        query {
+            try {
+                Database.upsertFormatMetadata(
+                    songId = mediaId,
+                    itag = itag,
+                    mimeType = mimeType,
+                    bitrate = bitrate,
+                    contentLength = contentLength,
+                    loudnessDb = null,
+                    mediaItem = mediaItem,
+                    lastModified = null
+                )
+                val hasDuration = mediaItem?.mediaMetadata?.extras?.getString("durationText") != null
+                if (!hasDuration && approxDurationMs != null) {
+                    val durationText = DateUtils.formatElapsedTime(approxDurationMs / 1000L).removePrefix("0")
+                    Database.updateDurationText(mediaId, durationText)
+                }
+            } catch (_: SQLException) {
+            }
         }
-    }
 
-    private fun applyResolvedStream(
-        dataSpec: DataSpec,
-        resolved: CachedStream,
-    ): DataSpec {
-        val headers = resolved.userAgent?.let { mapOf("User-Agent" to it) }.orEmpty()
-        return dataSpec
-            .buildUpon()
-            .setUri(resolved.uri)
-            .setHttpRequestHeaders(headers)
-            .build()
-    }
+        if (refreshedMetadataIds.add(mediaId)) {
+            coroutineScope.launch(Dispatchers.IO) {
+                val response = runCatching {
+                    Innertube.player(PlayerBody(videoId = mediaId))?.getOrNull()
+                }.getOrNull() ?: return@launch
 
-    private fun createDataSourceFactory(): DataSource.Factory {
-        val safetyMarginMs = 5 * 60 * 1000L
+                val canonicalResponseId = response.videoDetails?.videoId
+                    ?.let { extractYouTubeVideoId(it) ?: it }
+                if (canonicalResponseId != null && canonicalResponseId != mediaId) return@launch
 
-        return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
-            val videoId = dataSpec.key ?: error("A key must be set")
+                val loudnessDb = response.playerConfig?.audioConfig?.normalizedLoudnessDb
+                val matchingFormat = itag?.let { targetItag ->
+                    response.streamingData?.adaptiveFormats?.findLast { it.itag == targetItag }
+                } ?: response.streamingData?.highestQualityFormat
 
-            val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(videoId))
-            val isFullyCached = (contentLength != C.LENGTH_UNSET.toLong() &&
-                ((contentLength - dataSpec.position) <= 0L ||
-                    cache.isCached(videoId, dataSpec.position, contentLength - dataSpec.position))) ||
-                (dataSpec.length != C.LENGTH_UNSET.toLong() &&
-                    (dataSpec.length <= 0L ||
-                        cache.isCached(videoId, dataSpec.position, dataSpec.length)))
-
-            if (isFullyCached) {
-                dataSpec
-            } else {
-                val now = System.currentTimeMillis()
-                val cached = streamCache[videoId]?.takeIf { now < it.expiresAtMs }
-
-                if (cached != null) {
-                    cached.clientName?.let { lastClientByVideo[videoId] = it }
-                    applyResolvedStream(dataSpec, cached)
-                } else {
-                    streamCache.remove(videoId)
-                    val skipClients = failedClientsByVideo[videoId]?.toSet().orEmpty()
-                    val urlResult = runBlocking(Dispatchers.IO) {
-                        val hasCachedBytes = cache.getCachedBytes(videoId, 0, -1) > 0
-                        val previousItag = if (hasCachedBytes) {
-                            cachedItagByVideo[videoId] ?: Database.format(videoId).firstOrNull()?.itag
-                        } else {
-                            null
+                if (loudnessDb != null || matchingFormat != null) {
+                    query {
+                        try {
+                            Database.upsertFormatMetadata(
+                                songId = mediaId,
+                                itag = null,
+                                mimeType = null,
+                                bitrate = null,
+                                contentLength = matchingFormat?.contentLength,
+                                loudnessDb = loudnessDb,
+                                mediaItem = mediaItem,
+                                lastModified = matchingFormat?.lastModified
+                            )
+                        } catch (_: SQLException) {
                         }
-
-                        Innertube.player(PlayerBody(videoId = videoId), skipClients = skipClients)
-                            ?.mapCatching { body ->
-                                when (val status = body.playabilityStatus?.status) {
-                                    "OK" -> {
-                                        if (body.videoDetails?.videoId != videoId) {
-                                            throw VideoIdMismatchException()
-                                        }
-
-                                        val streamingData = body.streamingData ?: throw PlayableFormatNotFoundException()
-                                        val matchingFormat = previousItag?.let { targetItag ->
-                                            streamingData.adaptiveFormats?.findLast {
-                                                it.itag == targetItag &&
-                                                    !it.url.isNullOrBlank() &&
-                                                    it.mimeType.startsWith("audio/")
-                                            }
-                                        }
-                                        val format = matchingFormat
-                                            ?: streamingData.highestQualityFormat
-                                            ?: throw PlayableFormatNotFoundException()
-                                        val url = format.url ?: throw PlayableFormatNotFoundException()
-                                        val uri = url.toUri()
-
-                                        if (hasCachedBytes && (previousItag == null || format.itag != previousItag)) {
-                                            cache.removeResource(videoId)
-                                        }
-                                        cachedItagByVideo[videoId] = format.itag
-
-                                        val mediaItem = mediaItemsById[videoId]
-                                        val durationText = if (mediaItem?.mediaMetadata?.extras?.getString("durationText") == null) {
-                                            format.approxDurationMs?.div(1000)
-                                                ?.let(DateUtils::formatElapsedTime)
-                                                ?.removePrefix("0")
-                                                ?.also { text ->
-                                                    mediaItem?.mediaMetadata?.extras?.putString(
-                                                        "durationText",
-                                                        text
-                                                    )
-                                                }
-                                        } else {
-                                            null
-                                        }
-
-                                        query {
-                                            mediaItem?.let(Database::insert)
-                                            if (durationText != null) {
-                                                Database.updateDurationText(videoId, durationText)
-                                            }
-
-                                            Database.insert(
-                                                it.vfsfitvnm.vimusic.models.Format(
-                                                    songId = videoId,
-                                                    itag = format.itag,
-                                                    mimeType = format.mimeType,
-                                                    bitrate = format.bitrate,
-                                                    loudnessDb = body.playerConfig?.audioConfig?.normalizedLoudnessDb,
-                                                    contentLength = format.contentLength,
-                                                    lastModified = format.lastModified
-                                                )
-                                            )
-                                        }
-
-                                        val expireAtMs = uri.getQueryParameter("expire")
-                                            ?.toLongOrNull()
-                                            ?.times(1000L)
-                                            ?: (System.currentTimeMillis() + (streamingData.expiresInSeconds ?: 21600L) * 1000L)
-
-                                        CachedStream(
-                                            uri = uri,
-                                            userAgent = body.resolvedUserAgent,
-                                            clientName = body.resolvedClientName,
-                                            expiresAtMs = expireAtMs - safetyMarginMs,
-                                            itag = format.itag,
-                                            mimeType = format.mimeType,
-                                        )
-                                    }
-
-                                    "UNPLAYABLE" -> throw UnplayableException()
-                                    "LOGIN_REQUIRED" -> throw LoginRequiredException()
-                                    else -> throw RemotePlaybackException(body.playabilityStatus?.reason ?: status)
-                                }
-                            }
                     }
-
-                    urlResult?.getOrThrow()?.let { resolved ->
-                        streamCache[videoId] = resolved
-                        resolved.clientName?.let { lastClientByVideo[videoId] = it }
-                        applyResolvedStream(dataSpec, resolved)
-                    } ?: throw PlaybackException(
-                        null,
-                        urlResult?.exceptionOrNull(),
-                        PlaybackException.ERROR_CODE_REMOTE_ERROR
-                    )
                 }
             }
         }
     }
-
-    private fun createMediaSourceFactory(): MediaSource.Factory {
-        return DefaultMediaSourceFactory(createDataSourceFactory(), createExtractorsFactory())
-    }
-
-    private fun createExtractorsFactory(): ExtractorsFactory = DefaultExtractorsFactory()
 
     private fun createRendersFactory(): RenderersFactory {
         val audioSink = DefaultAudioSink.Builder(this)
@@ -1525,14 +1447,12 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     @JvmInline
     private value class Action(val value: String) {
-        context(Context)
-        val pendingIntent: PendingIntent
-            get() = PendingIntent.getBroadcast(
-                this@Context,
-                100,
-                Intent(value).setPackage(packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT.or(if (isAtLeastAndroid6) PendingIntent.FLAG_IMMUTABLE else 0)
-            )
+        fun pendingIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            100,
+            Intent(value).setPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT.or(if (isAtLeastAndroid6) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
 
         companion object {
             val pause = Action("it.vfsfitvnm.vimusic.pause")
@@ -1544,14 +1464,57 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private companion object {
-        const val NotificationId = 1001
-        const val NotificationChannelId = "default_channel_id"
+    companion object {
+        private const val NotificationId = 1001
+        private const val NotificationChannelId = "default_channel_id"
 
-        const val SleepTimerNotificationId = 1002
-        const val SleepTimerNotificationChannelId = "sleep_timer_channel_id"
+        private const val SleepTimerNotificationId = 1002
+        private const val SleepTimerNotificationChannelId = "sleep_timer_channel_id"
 
-        const val SESSION_ACTIONS =
+        private val cacheLock = Any()
+
+        @Volatile
+        private var sharedCacheInstance: SimpleCache? = null
+
+        fun sharedCache(context: Context): SimpleCache {
+            sharedCacheInstance?.let { return it }
+            return synchronized(cacheLock) {
+                sharedCacheInstance?.let { return@synchronized it }
+                val appContext = context.applicationContext
+                val cacheEvictor = when (
+                    val size = appContext.preferences.getEnum(
+                        exoPlayerDiskCacheMaxSizeKey,
+                        ExoPlayerDiskCacheMaxSize.`2GB`
+                    )
+                ) {
+                    ExoPlayerDiskCacheMaxSize.Unlimited -> NoOpCacheEvictor()
+                    else -> LeastRecentlyUsedCacheEvictor(size.bytes)
+                }
+
+                val directory = appContext.cacheDir.resolve("exoplayer").also { directory ->
+                    if (directory.exists()) return@also
+
+                    directory.mkdirs()
+
+                    appContext.cacheDir.listFiles()?.forEach { file ->
+                        if (file.isDirectory && file.name.length == 1 && file.name.isDigitsOnly() ||
+                            file.extension == "uid"
+                        ) {
+                            if (!file.renameTo(directory.resolve(file.name))) {
+                                file.deleteRecursively()
+                            }
+                        }
+                    }
+
+                    appContext.filesDir.resolve("coil").deleteRecursively()
+                }
+
+                SimpleCache(directory, cacheEvictor, StandaloneDatabaseProvider(appContext))
+                    .also { sharedCacheInstance = it }
+            }
+        }
+
+        private const val SESSION_ACTIONS =
             PlaybackState.ACTION_PLAY or
                 PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or
