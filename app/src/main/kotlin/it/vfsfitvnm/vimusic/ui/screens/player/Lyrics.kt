@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +42,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import it.vfsfitvnm.vimusic.ui.styling.rememberThemeRipple
 import androidx.media3.common.MediaMetadata
 import com.valentinilk.shimmer.shimmer
 import it.vfsfitvnm.kugou.KuGou
@@ -285,7 +285,7 @@ fun Lyrics(
                 modifier = Modifier
                     .padding(all = 4.dp)
                     .clickable(
-                        indication = rememberRipple(bounded = false),
+                        indication = rememberThemeRipple(bounded = false),
                         interactionSource = remember { MutableInteractionSource() },
                         onClick = {
                             menuState.display {

@@ -23,7 +23,7 @@ fun DrawScope.drawCircle(
         it.blendMode = blendMode
         it.colorFilter = colorFilter
         it.style = style
-    }.asFrameworkPaint().also {
+    }.nativePaint.also {
         it.setShadowLayer(
             shadow.blurRadius,
             shadow.offset.x,

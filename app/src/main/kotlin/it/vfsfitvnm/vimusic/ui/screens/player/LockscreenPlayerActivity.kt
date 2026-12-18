@@ -64,10 +64,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material.ripple.LocalRippleTheme
-import androidx.compose.material.ripple.RippleAlpha
-import androidx.compose.material.ripple.RippleTheme
-import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -134,8 +130,11 @@ import it.vfsfitvnm.vimusic.ui.styling.Appearance
 import it.vfsfitvnm.vimusic.ui.styling.DefaultDarkColorPalette
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
+import it.vfsfitvnm.vimusic.ui.styling.LocalThemeRippleConfiguration
 import it.vfsfitvnm.vimusic.ui.styling.PureBlackColorPalette
 import it.vfsfitvnm.vimusic.ui.styling.dynamicColorPaletteOf
+import it.vfsfitvnm.vimusic.ui.styling.rememberThemeRipple
+import it.vfsfitvnm.vimusic.ui.styling.themeRippleConfiguration
 import it.vfsfitvnm.vimusic.ui.styling.elevatedBackground2
 import it.vfsfitvnm.vimusic.ui.styling.favoritesIcon
 import it.vfsfitvnm.vimusic.ui.styling.onOverlay
@@ -340,20 +339,8 @@ class LockscreenPlayerActivity : ComponentActivity() {
                 )
             }
 
-            val rippleTheme = remember(appearance.colorPalette.text) {
-                object : RippleTheme {
-                    @Composable
-                    override fun defaultColor(): Color = RippleTheme.defaultRippleColor(
-                        contentColor = appearance.colorPalette.text,
-                        lightTheme = false
-                    )
-
-                    @Composable
-                    override fun rippleAlpha(): RippleAlpha = RippleTheme.defaultRippleAlpha(
-                        contentColor = appearance.colorPalette.text,
-                        lightTheme = false
-                    )
-                }
+            val rippleConfiguration = remember(appearance.colorPalette.text) {
+                themeRippleConfiguration(appearance.colorPalette)
             }
 
             val shimmerTheme = remember {
@@ -378,8 +365,8 @@ class LockscreenPlayerActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalAppearance provides appearance,
-                LocalIndication provides rememberRipple(bounded = true),
-                LocalRippleTheme provides rippleTheme,
+                LocalIndication provides rememberThemeRipple(bounded = true),
+                LocalThemeRippleConfiguration provides rippleConfiguration,
                 LocalShimmerTheme provides shimmerTheme,
                 LocalPlayerServiceBinder provides binder,
                 LocalMenuState provides menuState,

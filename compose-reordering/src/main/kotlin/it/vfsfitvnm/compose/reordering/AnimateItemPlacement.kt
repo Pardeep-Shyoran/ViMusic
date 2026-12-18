@@ -9,5 +9,5 @@ fun Modifier.animateItemPlacement(
     scope: LazyItemScope,
     reorderingState: ReorderingState,
 ): Modifier = with(scope) {
-    if (reorderingState.draggingIndex == -1) animateItemPlacement() else this@animateItemPlacement
+    if (reorderingState.draggingIndex == -1) animateItem() else this@animateItemPlacement
 }

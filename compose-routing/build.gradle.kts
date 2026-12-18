@@ -8,10 +8,14 @@ plugins {
 
 android {
     namespace = "it.vfsfitvnm.compose.routing"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
-        minSdk = 21
+        minSdk = 24
     }
 
     buildTypes {

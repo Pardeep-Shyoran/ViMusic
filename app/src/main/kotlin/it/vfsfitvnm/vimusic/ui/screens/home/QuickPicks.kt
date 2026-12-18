@@ -216,7 +216,7 @@ fun QuickPicks(
                                             )
                                         }
                                     )
-                                    .animateItemPlacement()
+                                    .animateItem()
                                     .width(itemInHorizontalGridWidth)
                             )
                         }
@@ -250,7 +250,7 @@ fun QuickPicks(
                                         )
                                     }
                                 )
-                                .animateItemPlacement()
+                                .animateItem()
                                 .width(itemInHorizontalGridWidth)
                         )
                     }

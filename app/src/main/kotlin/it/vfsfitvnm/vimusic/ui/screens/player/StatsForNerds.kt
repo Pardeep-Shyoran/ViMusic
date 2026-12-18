@@ -79,7 +79,7 @@ fun StatsForNerds(
         }
 
         var playerError by remember(mediaId) {
-            mutableStateOf(binder.player.playerError)
+            mutableStateOf<PlaybackException?>(binder.player.playerError)
         }
 
         DisposableEffect(binder, mediaId) {
