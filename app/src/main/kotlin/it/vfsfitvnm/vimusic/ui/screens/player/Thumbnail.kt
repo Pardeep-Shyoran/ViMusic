@@ -46,6 +46,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import coil3.compose.AsyncImage
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
@@ -239,11 +240,18 @@ fun Thumbnail(
             override fun onPlayerError(playbackException: PlaybackException) {
                 error = playbackException
                 val display = classifyPlaybackError(playbackException)
-                Log.w(
-                    "PlaybackError",
-                    "mediaId=${player.currentMediaItem?.mediaId} category=${display.category} detail=${display.diagnosticDetail}",
-                    playbackException
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.w(
+                        "PlaybackError",
+                        "mediaId=${player.currentMediaItem?.mediaId} category=${display.category} detail=${display.diagnosticDetail}",
+                        playbackException
+                    )
+                } else {
+                    Log.w(
+                        "PlaybackError",
+                        "category=${display.category} error=${playbackException.cause?.javaClass?.simpleName ?: playbackException::class.java.simpleName}"
+                    )
+                }
             }
         }
     }

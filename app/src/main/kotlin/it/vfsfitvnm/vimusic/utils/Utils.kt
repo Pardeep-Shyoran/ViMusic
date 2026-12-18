@@ -114,18 +114,42 @@ fun Uri?.thumbnail(size: Int): Uri? {
 
 fun formatAsDuration(millis: Long) = DateUtils.formatElapsedTime(millis / 1000).removePrefix("0")
 
-suspend fun Result<Innertube.PlaylistOrAlbumPage>.completed(): Result<Innertube.PlaylistOrAlbumPage>? {
+private const val MAX_PLAYLIST_CONTINUATION_PAGES = 50
+
+suspend fun Result<Innertube.PlaylistOrAlbumPage>.completed(): Result<Innertube.PlaylistOrAlbumPage>? =
+    completed(maxPages = MAX_PLAYLIST_CONTINUATION_PAGES) { continuation ->
+        Innertube.playlistPage(ContinuationBody(continuation = continuation))
+    }
+
+internal suspend fun Result<Innertube.PlaylistOrAlbumPage>.completed(
+    maxPages: Int = MAX_PLAYLIST_CONTINUATION_PAGES,
+    fetchContinuation: suspend (String) -> Result<Innertube.ItemsPage<Innertube.SongItem>?>?
+): Result<Innertube.PlaylistOrAlbumPage>? {
     var playlistPage = getOrNull() ?: return null
+    val seenContinuations = HashSet<String>()
+    var pagesFetched = 0
 
-    while (playlistPage.songsPage?.continuation != null) {
-        val continuation = playlistPage.songsPage?.continuation!!
-        val otherPlaylistPageResult = Innertube.playlistPage(ContinuationBody(continuation = continuation)) ?: break
+    while (pagesFetched < maxPages) {
+        val continuation = playlistPage.songsPage?.continuation ?: break
+        if (!seenContinuations.add(continuation)) break
 
+        val otherPlaylistPageResult = fetchContinuation(continuation) ?: break
         if (otherPlaylistPageResult.isFailure) break
 
-        otherPlaylistPageResult.getOrNull()?.let { otherSongsPage ->
-            playlistPage = playlistPage.copy(songsPage = playlistPage.songsPage + otherSongsPage)
-        }
+        val otherSongsPage = otherPlaylistPageResult.getOrNull() ?: break
+        pagesFetched++
+
+        val nextContinuation = otherSongsPage.continuation
+        val isDuplicateContinuation = nextContinuation == continuation ||
+            (nextContinuation != null && nextContinuation in seenContinuations)
+
+        playlistPage = playlistPage.copy(
+            songsPage = (playlistPage.songsPage + otherSongsPage).let { merged ->
+                if (isDuplicateContinuation) merged.copy(continuation = null) else merged
+            }
+        )
+
+        if (isDuplicateContinuation) break
     }
 
     return Result.success(playlistPage)

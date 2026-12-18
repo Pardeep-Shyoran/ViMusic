@@ -13,6 +13,7 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -29,6 +30,7 @@ object NewPipeDownloader : Downloader() {
 
     private val appContext = AtomicReference<Context?>()
     private val delegateLock = Any()
+    private val clientsByTarget = ConcurrentHashMap<NewPipeDnsTarget, OkHttpClient>()
     private val fallbackOkHttpDownloader by lazy {
         OkHttpNewPipeDownloader(client(NewPipeDnsTarget.System))
     }
@@ -70,7 +72,12 @@ object NewPipeDownloader : Downloader() {
         }
     }
 
-    fun client(dnsTarget: NewPipeDnsTarget): OkHttpClient = OkHttpClient.Builder()
+    fun client(dnsTarget: NewPipeDnsTarget): OkHttpClient =
+        clientsByTarget[dnsTarget] ?: synchronized(clientsByTarget) {
+            clientsByTarget.getOrPut(dnsTarget) { buildClient(dnsTarget) }
+        }
+
+    private fun buildClient(dnsTarget: NewPipeDnsTarget): OkHttpClient = OkHttpClient.Builder()
         .retryOnConnectionFailure(dnsTarget == NewPipeDnsTarget.System)
         .connectTimeout(if (dnsTarget == NewPipeDnsTarget.System) 10 else 4, TimeUnit.SECONDS)
         .readTimeout(if (dnsTarget == NewPipeDnsTarget.System) 10 else 8, TimeUnit.SECONDS)

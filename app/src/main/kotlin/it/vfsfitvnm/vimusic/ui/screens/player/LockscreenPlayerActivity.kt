@@ -921,12 +921,14 @@ private fun LockscreenPlayerContent(
                 currentMediaItemIndex = mediaItemIndex,
                 shouldBePlaying = shouldBePlaying,
                 onSelectItem = { index ->
-                    player.seekToDefaultPosition(index)
-                    if (!shouldBePlaying) {
-                        if (player.playbackState == Player.STATE_IDLE) {
-                            player.prepare()
+                    if (index in 0 until player.mediaItemCount) {
+                        player.seekToDefaultPosition(index)
+                        if (!shouldBePlaying) {
+                            if (player.playbackState == Player.STATE_IDLE) {
+                                player.prepare()
+                            }
+                            player.play()
                         }
-                        player.play()
                     }
                 },
                 onDismiss = { isShowingQueue = false }
@@ -1049,7 +1051,7 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
             ) {
                 itemsIndexed(
                     items = windows,
-                    key = { _, window -> window.uid.hashCode() }
+                    key = { index, window -> "${index}_${window.mediaItem.mediaId}" }
                 ) { index, window ->
                     val isCurrent = index == currentMediaItemIndex
                     val mediaItem = window.mediaItem

@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
@@ -105,17 +107,26 @@ fun StatsForNerds(
             }
         }
 
+        var hasAttemptedRefresh by remember(mediaId) {
+            mutableStateOf(false)
+        }
+
+        val coroutineScope = rememberCoroutineScope()
+
         LaunchedEffect(mediaId) {
             Database.format(mediaId).distinctUntilChanged().collectLatest { currentFormat ->
                 format = currentFormat
 
-                if (currentFormat?.itag == null ||
-                    currentFormat.loudnessDb == null ||
-                    currentFormat.contentLength == null
+                if (!hasAttemptedRefresh && (
+                    currentFormat?.itag == null ||
+                        currentFormat.loudnessDb == null ||
+                        currentFormat.contentLength == null
+                    )
                 ) {
                     binder.player.currentMediaItem?.takeIf { it.mediaId == mediaId }?.let { mediaItem ->
+                        delay(2000)
+                        hasAttemptedRefresh = true
                         withContext(Dispatchers.IO) {
-                            delay(2000)
                             Innertube.player(PlayerBody(videoId = mediaId))?.onSuccess { response ->
                                 val existingItag = currentFormat?.itag
                                 val matchedFormat = if (existingItag != null) {
@@ -146,14 +157,18 @@ fun StatsForNerds(
             }
         }
 
-        DisposableEffect(mediaId) {
+        DisposableEffect(binder, mediaId) {
             val listener = object : Cache.Listener {
                 override fun onSpanAdded(cache: Cache, span: CacheSpan) {
-                    cachedBytes += span.length
+                    coroutineScope.launch(Dispatchers.Main) {
+                        cachedBytes += span.length
+                    }
                 }
 
                 override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
-                    cachedBytes -= span.length
+                    coroutineScope.launch(Dispatchers.Main) {
+                        cachedBytes = (cachedBytes - span.length).coerceAtLeast(0L)
+                    }
                 }
 
                 override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) =

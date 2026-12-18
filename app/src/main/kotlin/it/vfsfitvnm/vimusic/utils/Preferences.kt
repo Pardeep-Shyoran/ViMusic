@@ -58,6 +58,7 @@ const val pipShowLyricsKey = "pipShowLyrics"
 const val fullScreenLockscreenPlayerKey = "fullScreenLockscreenPlayer"
 const val poTokenEnabledKey = "poTokenEnabled"
 const val http3EnabledKey = "http3Enabled"
+const val notificationPermissionRequestedKey = "notificationPermissionRequested"
 
 inline fun <reified T : Enum<T>> SharedPreferences.getEnum(
     key: String,

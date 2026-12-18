@@ -72,7 +72,7 @@ fun TextFieldDialog(
     }
     val (colorPalette, typography) = LocalAppearance.current
 
-    val textFieldState = rememberSaveable(initialTextInput, saver = TextFieldState.Saver) {
+    val textFieldState = rememberSaveable(Unit, saver = TextFieldState.Saver) {
         TextFieldState(
             initialText = initialTextInput,
             initialSelection = TextRange(initialTextInput.length)
@@ -106,7 +106,7 @@ fun TextFieldDialog(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = textFieldState.text.isEmpty(),

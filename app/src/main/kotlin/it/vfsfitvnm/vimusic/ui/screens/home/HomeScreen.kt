@@ -3,6 +3,7 @@ package it.vfsfitvnm.vimusic.ui.screens.home
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import it.vfsfitvnm.compose.persist.PersistMapCleanup
@@ -15,6 +16,7 @@ import it.vfsfitvnm.compose.routing.isUnknown
 import it.vfsfitvnm.compose.routing.isUnstacking
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.R
+import it.vfsfitvnm.vimusic.enums.BuiltInPlaylist
 import it.vfsfitvnm.vimusic.models.SearchQuery
 import it.vfsfitvnm.vimusic.query
 import it.vfsfitvnm.vimusic.ui.components.themed.Scaffold
@@ -67,28 +69,40 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
             SettingsScreen()
         }
 
-        localPlaylistRoute(this) { playlistId ->
-            LocalPlaylistScreen(
-                playlistId = playlistId ?: error("playlistId cannot be null")
-            )
+        if (route == localPlaylistRoute) {
+            val playlistId = parameters.getOrNull(0) as? Long
+            if (playlistId != null) {
+                LocalPlaylistScreen(playlistId = playlistId)
+            } else {
+                LaunchedEffect(route) { pop() }
+            }
         }
 
-        builtInPlaylistRoute(this) { builtInPlaylist ->
-            BuiltInPlaylistScreen(
-                builtInPlaylist = builtInPlaylist
-            )
+        if (route == builtInPlaylistRoute) {
+            val builtInPlaylist = parameters.getOrNull(0) as? BuiltInPlaylist
+            if (builtInPlaylist != null) {
+                BuiltInPlaylistScreen(builtInPlaylist = builtInPlaylist)
+            } else {
+                LaunchedEffect(route) { pop() }
+            }
         }
 
-        searchResultRoute(this) { query ->
-            SearchResultScreen(
-                query = query,
-                onSearchAgain = {
-                    searchRoute(query)
-                }
-            )
+        if (route == searchResultRoute) {
+            val query = parameters.getOrNull(0) as? String
+            if (query != null) {
+                SearchResultScreen(
+                    query = query,
+                    onSearchAgain = {
+                        searchRoute(query)
+                    }
+                )
+            } else {
+                LaunchedEffect(route) { pop() }
+            }
         }
 
-        searchRoute(this) { initialTextInput ->
+        if (route == searchRoute) {
+            val initialTextInput = (parameters.getOrNull(0) as? String).orEmpty()
             val context = LocalContext.current
 
             SearchScreen(

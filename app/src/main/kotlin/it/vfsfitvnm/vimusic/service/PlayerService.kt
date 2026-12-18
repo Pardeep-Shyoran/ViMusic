@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.service
 
 import android.os.Binder as AndroidBinder
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -25,9 +26,13 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.Process
+import android.provider.Settings
 import android.text.format.DateUtils
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,7 +141,6 @@ import it.vfsfitvnm.vimusic.utils.trackLoopEnabledKey
 import it.vfsfitvnm.vimusic.utils.volumeBoostKey
 import it.vfsfitvnm.vimusic.utils.volumeNormalizationKey
 import kotlin.math.roundToInt
-import kotlin.system.exitProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,6 +200,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private var isNotificationStarted = false
     private var hasPostedNotification = false
+    private var isPlayerReleased = false
     private var screenOffReceiver: BroadcastReceiver? = null
 
     private val mediaItemsById = ConcurrentHashMap<String, MediaItem>()
@@ -322,23 +327,30 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         likedStateJob?.cancel()
         likedStateJob = null
         coroutineScope.cancel()
-        maybeSavePlayerQueue()
 
         preferences.unregisterOnSharedPreferenceChangeListener(this)
         unregisterScreenOffReceiver()
+        unregisterAudioDeviceCallback()
 
-        player.removeListener(this)
-        player.stop()
-        player.release()
+        if (!isPlayerReleased) {
+            maybeSavePlayerQueue()
+            releasePlayerAndSession()
+        }
 
         unregisterReceiver(notificationActionReceiver)
 
+        super.onDestroy()
+    }
+
+    private fun releasePlayerAndSession() {
+        if (isPlayerReleased) return
+        isPlayerReleased = true
+        player.removeListener(this)
+        player.stop()
+        player.release()
         mediaSession.isActive = false
         mediaSession.release()
-
         releaseLoudnessEnhancer()
-
-        super.onDestroy()
     }
 
     override fun shouldBeInvincible(): Boolean {
@@ -347,7 +359,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         if (bitmapProvider.setDefaultBitmap() && player.currentMediaItem != null) {
-            notificationManager?.notify(NotificationId, notification())
+            notification()?.let { notificationManager?.notify(NotificationId, it) }
         }
         super.onConfigurationChanged(newConfig)
     }
@@ -356,6 +368,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         eventTime: AnalyticsListener.EventTime,
         playbackStats: PlaybackStats
     ) {
+        if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
         val mediaItem =
             eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
 
@@ -593,7 +606,6 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         query {
             val queuedEntries = Database.queue()
-            Database.clearQueue()
 
             val validEntries = queuedEntries.mapNotNull { entry ->
                 entry.mediaItem?.let { item -> item to entry.position }
@@ -619,7 +631,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             }
 
             coroutineScope.launch(Dispatchers.Main) {
-                if (player.mediaItemCount > 0) return@launch
+                if (isPlayerReleased || player.mediaItemCount > 0) return@launch
                 restoredItems.forEach {
                     mediaItemsById[it.mediaId] = it
                     extractYouTubeVideoId(it.mediaId)?.let { normalizedId ->
@@ -632,11 +644,18 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                     restorePosition
                 )
                 player.prepare()
+                query {
+                    Database.clearQueue()
+                }
 
-                isNotificationStarted = true
-                hasPostedNotification = true
-                startForegroundService(this@PlayerService, intent<PlayerService>())
-                startForeground(NotificationId, notification())
+                if (player.playWhenReady && player.shouldBePlaying && !isNotificationStarted) {
+                    notification()?.let { notification ->
+                        isNotificationStarted = true
+                        hasPostedNotification = true
+                        startForegroundService(this@PlayerService, intent<PlayerService>())
+                        startForeground(NotificationId, notification)
+                    }
+                }
             }
         }
     }
@@ -850,6 +869,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                     override fun onReceive(context: Context, intent: Intent) {
                         if (intent.action != Intent.ACTION_SCREEN_OFF) return
                         if (player.shouldBePlaying && player.currentMediaItem != null) {
+                            if (!canStartLockscreenActivity()) {
+                                Log.d(TAG, "Skipping lockscreen activity launch due to background activity launch restriction")
+                                return
+                            }
                             val lockscreenIntent = Intent(context, LockscreenPlayerActivity::class.java).apply {
                                 addFlags(
                                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -859,7 +882,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                             }
                             try {
                                 context.startActivity(lockscreenIntent)
-                            } catch (_: Throwable) {
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "Unable to launch lockscreen player activity", error)
                             }
                         }
                     }
@@ -887,6 +911,16 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
+    private fun canStartLockscreenActivity(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
+        if (Settings.canDrawOverlays(this)) return true
+        val activityManager = getSystemService<ActivityManager>() ?: return false
+        val appProcess = activityManager.runningAppProcesses
+            ?.firstOrNull { it.pid == Process.myPid() }
+            ?: return false
+        return appProcess.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
     private fun maybeShowSongCoverInLockScreen() {
         updateMediaSessionMetadata()
     }
@@ -895,12 +929,14 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private fun maybeResumePlaybackWhenDeviceConnected() {
         if (!isAtLeastAndroid6) return
 
+        unregisterAudioDeviceCallback()
+
         if (preferences.getBoolean(resumePlaybackWhenDeviceConnectedKey, false)) {
             if (audioManager == null) {
                 audioManager = getSystemService(AUDIO_SERVICE) as AudioManager?
             }
 
-            audioDeviceCallback = object : AudioDeviceCallback() {
+            val callback = object : AudioDeviceCallback() {
                 private fun canPlayMusic(audioDeviceInfo: AudioDeviceInfo): Boolean {
                     if (!audioDeviceInfo.isSink) return false
 
@@ -911,7 +947,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 }
 
                 override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
-                    if (!player.isPlaying && addedDevices.any(::canPlayMusic)) {
+                    if (!isPlayerReleased && !player.isPlaying && addedDevices.any(::canPlayMusic)) {
                         player.play()
                     }
                 }
@@ -919,10 +955,16 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = Unit
             }
 
-            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, handler)
+            audioDeviceCallback = callback
+            audioManager?.registerAudioDeviceCallback(callback, handler)
+        }
+    }
 
-        } else {
-            audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
+    @SuppressLint("NewApi")
+    private fun unregisterAudioDeviceCallback() {
+        if (!isAtLeastAndroid6) return
+        audioDeviceCallback?.let { callback ->
+            audioManager?.unregisterAudioDeviceCallback(callback)
             audioDeviceCallback = null
         }
     }
@@ -1352,20 +1394,34 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             timerJob?.cancel()
 
             timerJob = coroutineScope.timer(delayMillis) {
-                val notification = NotificationCompat
-                    .Builder(this@PlayerService, SleepTimerNotificationChannelId)
-                    .setContentTitle("Sleep timer ended")
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setAutoCancel(true)
-                    .setOnlyAlertOnce(true)
-                    .setShowWhen(true)
-                    .setSmallIcon(R.drawable.app_icon)
-                    .build()
+                handler.post {
+                    timerJob = null
+                    val notification = NotificationCompat
+                        .Builder(this@PlayerService, SleepTimerNotificationChannelId)
+                        .setContentTitle("Sleep timer ended")
+                        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .setAutoCancel(true)
+                        .setOnlyAlertOnce(true)
+                        .setShowWhen(true)
+                        .setSmallIcon(R.drawable.app_icon)
+                        .build()
 
-                notificationManager?.notify(SleepTimerNotificationId, notification)
+                    notificationManager?.notify(SleepTimerNotificationId, notification)
 
-                stopSelf()
-                exitProcess(0)
+                    if (!isPlayerReleased) {
+                        maybeSavePlayerQueue()
+                        player.pause()
+                        isNotificationStarted = false
+                        hasPostedNotification = false
+                        makeInvincible(false)
+                        ServiceCompat.stopForeground(this@PlayerService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        notificationManager?.cancel(NotificationId)
+                        sendCloseEqualizerIntent()
+                        releasePlayerAndSession()
+                    }
+
+                    stopSelf()
+                }
             }
         }
 
@@ -1498,6 +1554,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     companion object {
+        private const val TAG = "PlayerService"
         private const val NotificationId = 1001
         private const val NotificationChannelId = "default_channel_id"
 

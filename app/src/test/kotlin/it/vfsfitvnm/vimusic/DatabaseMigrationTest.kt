@@ -5,8 +5,12 @@ import android.database.Cursor
 import androidx.media3.common.MediaItem
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteQuery
+import it.vfsfitvnm.innertube.Innertube
+import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.vimusic.models.Format
+import it.vfsfitvnm.vimusic.utils.completed
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -27,12 +31,90 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun `DatabaseInitializer invoke accepts Context parameter without context receivers`() {
+    fun `DatabaseInitializer invoke and reopen accept Context parameter without context receivers`() {
         val invokeMethod = DatabaseInitializer.Companion::class.java.getDeclaredMethod(
             "invoke",
             Context::class.java
         )
+        val reopenMethod = DatabaseInitializer.Companion::class.java.getDeclaredMethod(
+            "reopen",
+            Context::class.java
+        )
         assertNotNull(invokeMethod)
+        assertNotNull(reopenMethod)
+    }
+
+    @Test
+    fun `completed terminates on duplicate continuation, null page, and max page cap`() = runBlocking {
+        fun song(id: String) = Innertube.SongItem(
+            info = Innertube.Info(
+                name = "Song $id",
+                endpoint = NavigationEndpoint.Endpoint.Watch(videoId = id)
+            ),
+            authors = null,
+            album = null,
+            durationText = null,
+            thumbnail = null
+        )
+
+        fun page(songIds: List<String>, continuation: String?) = Innertube.PlaylistOrAlbumPage(
+            title = "Playlist",
+            authors = null,
+            year = null,
+            thumbnail = null,
+            url = null,
+            songsPage = Innertube.ItemsPage(
+                items = songIds.map(::song),
+                continuation = continuation
+            ),
+            otherVersions = null
+        )
+
+        // Duplicate continuation token terminates after 1 fetch
+        var duplicateCalls = 0
+        val duplicateResult = Result.success(page(listOf("s1"), "dup-token")).completed { token ->
+            duplicateCalls++
+            assertEquals("dup-token", token)
+            Result.success(Innertube.ItemsPage(items = listOf(song("s2")), continuation = "dup-token"))
+        }
+        assertEquals(1, duplicateCalls)
+        assertEquals(listOf("s1", "s2"), duplicateResult?.getOrNull()?.songsPage?.items?.map { it.key })
+
+        // Cyclic continuation tokens (A -> B -> A) terminate cleanly
+        var cycleCalls = 0
+        val cycleResult = Result.success(page(listOf("s1"), "token-a")).completed { token ->
+            cycleCalls++
+            when (token) {
+                "token-a" -> Result.success(Innertube.ItemsPage(items = listOf(song("s2")), continuation = "token-b"))
+                "token-b" -> Result.success(Innertube.ItemsPage(items = listOf(song("s3")), continuation = "token-a"))
+                else -> error("Unexpected token: $token")
+            }
+        }
+        assertEquals(2, cycleCalls)
+        assertEquals(listOf("s1", "s2", "s3"), cycleResult?.getOrNull()?.songsPage?.items?.map { it.key })
+
+        // Null continuation page result terminates cleanly instead of spinning
+        var nullCalls = 0
+        val nullPageResult = Result.success(page(listOf("s1"), "next-token")).completed {
+            nullCalls++
+            Result.success<Innertube.ItemsPage<Innertube.SongItem>?>(null)
+        }
+        assertEquals(1, nullCalls)
+        assertEquals(listOf("s1"), nullPageResult?.getOrNull()?.songsPage?.items?.map { it.key })
+
+        // Unbounded distinct continuation tokens stop at the default 50-page cap
+        var maxCapCalls = 0
+        val cappedResult = Result.success(page(listOf("s0"), "page-1")).completed { _ ->
+            maxCapCalls++
+            Result.success(
+                Innertube.ItemsPage(
+                    items = listOf(song("s$maxCapCalls")),
+                    continuation = "page-${maxCapCalls + 1}"
+                )
+            )
+        }
+        assertEquals(50, maxCapCalls)
+        assertEquals(51, cappedResult?.getOrNull()?.songsPage?.items?.size)
     }
 
     @Test

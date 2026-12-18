@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.ui.screens.settings
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -22,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import it.vfsfitvnm.vimusic.Database
+import it.vfsfitvnm.vimusic.DatabaseInitializer
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.databaseLock
 import it.vfsfitvnm.vimusic.databasePath
@@ -95,34 +97,58 @@ fun DatabaseSettings() {
                             val dbPath = Database.internal.databasePath ?: error("Database path unavailable")
                             val dbFile = File(dbPath)
                             val tempFile = File("$dbPath.restore.tmp")
+                            val backupFile = File(dbFile.parentFile, "data.db.bak")
+                            var databaseClosed = false
+                            var backupCreated = false
+                            var overwritingDb = false
 
                             try {
                                 context.applicationContext.contentResolver.openInputStream(uri)
                                     ?.use { inputStream ->
                                         FileOutputStream(tempFile).use { outputStream ->
                                             inputStream.copyTo(outputStream)
+                                            outputStream.fd.sync()
                                         }
                                     } ?: error("Couldn't open backup file")
 
-                                if (!isValidSqliteHeader(tempFile)) {
-                                    error("Selected file is not a valid SQLite database")
-                                }
+                                validateRestoreDatabase(tempFile)
 
                                 Database.checkpoint()
+                                databaseClosed = true
                                 Database.internal.close()
 
                                 deleteDatabaseSidecarFiles(dbPath)
 
-                                FileInputStream(tempFile).use { inputStream ->
-                                    FileOutputStream(dbFile, false).use { outputStream ->
-                                        inputStream.copyTo(outputStream)
-                                        outputStream.fd.sync()
-                                    }
+                                if (dbFile.exists()) {
+                                    copyFileSync(dbFile, backupFile)
+                                    backupCreated = true
                                 }
 
+                                overwritingDb = true
+                                copyFileSync(tempFile, dbFile)
+
                                 deleteDatabaseSidecarFiles(dbPath)
+                                backupFile.delete()
+                            } catch (error: Throwable) {
+                                if (databaseClosed) {
+                                    if (overwritingDb && backupCreated && backupFile.exists()) {
+                                        runCatching {
+                                            deleteDatabaseSidecarFiles(dbPath)
+                                            copyFileSync(backupFile, dbFile)
+                                            deleteDatabaseSidecarFiles(dbPath)
+                                            backupFile.delete()
+                                        }
+                                    } else if (backupCreated) {
+                                        runCatching { backupFile.delete() }
+                                    }
+                                    runCatching {
+                                        DatabaseInitializer.reopen(context)
+                                    }
+                                }
+                                throw error
                             } finally {
                                 tempFile.delete()
+                                deleteDatabaseSidecarFiles(tempFile.path)
                             }
                         }
                     }
@@ -224,6 +250,45 @@ private fun isValidSqliteHeader(file: File): Boolean {
         }
     }
     return header.contentEquals(SQLITE_HEADER)
+}
+
+private val REQUIRED_RESTORE_TABLES = setOf("Song", "Playlist", "Format")
+
+private fun validateRestoreDatabase(file: File) {
+    if (!isValidSqliteHeader(file)) {
+        error("Selected file is not a valid SQLite database")
+    }
+
+    SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { sqliteDb ->
+        val version = sqliteDb.version
+        if (version !in 1..24) {
+            error("Unsupported database version: $version")
+        }
+
+        val foundTables = mutableSetOf<String>()
+        sqliteDb.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('Song', 'Playlist', 'Format')",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                cursor.getString(0)?.let(foundTables::add)
+            }
+        }
+
+        if (!foundTables.containsAll(REQUIRED_RESTORE_TABLES)) {
+            val missing = (REQUIRED_RESTORE_TABLES - foundTables).sorted()
+            error("Selected file is missing required tables: ${missing.joinToString()}")
+        }
+    }
+}
+
+private fun copyFileSync(source: File, destination: File) {
+    FileInputStream(source).use { inputStream ->
+        FileOutputStream(destination, false).use { outputStream ->
+            inputStream.copyTo(outputStream)
+            outputStream.fd.sync()
+        }
+    }
 }
 
 private fun deleteDatabaseSidecarFiles(dbPath: String) {

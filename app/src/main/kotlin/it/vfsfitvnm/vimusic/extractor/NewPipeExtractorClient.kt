@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.extractor
 
 import android.content.Context
 import android.util.Log
+import it.vfsfitvnm.vimusic.BuildConfig
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -26,6 +27,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
@@ -179,7 +181,13 @@ object NewPipeExtractorClient {
     ): NewPipeAudioResult = try {
         task.get(timeoutSeconds, TimeUnit.SECONDS)
     } catch (error: TimeoutException) {
+        task.cancel(true)
+        synchronized(inFlightAudioResolutionsLock) {
+            inFlightAudioResolutions.remove(videoId, task)
+        }
         throw IOException("NewPipe stream resolution timed out for $videoId", error)
+    } catch (error: CancellationException) {
+        throw IOException("NewPipe stream resolution cancelled for $videoId", error)
     } catch (error: ExecutionException) {
         val cause = error.cause ?: error
         when (cause) {
@@ -188,6 +196,10 @@ object NewPipeExtractorClient {
             else -> throw IOException("NewPipe stream resolution failed for $videoId", cause)
         }
     } catch (error: InterruptedException) {
+        task.cancel(true)
+        synchronized(inFlightAudioResolutionsLock) {
+            inFlightAudioResolutions.remove(videoId, task)
+        }
         Thread.currentThread().interrupt()
         throw IOException("NewPipe stream resolution interrupted for $videoId", error)
     }
@@ -202,23 +214,39 @@ object NewPipeExtractorClient {
                 throw error
             }
             if (!error.isRetriableNetworkFailure()) throw error
-            Log.w(TAG, "Audio stream resolve failed videoId=$videoId dnsTarget=${dnsTarget.label}", error)
+            if (BuildConfig.DEBUG) {
+                Log.w(TAG, "Audio stream resolve failed videoId=$videoId dnsTarget=${dnsTarget.label}", error)
+            } else {
+                Log.w(TAG, "Audio stream resolve failed error=${error::class.java.simpleName} dnsTarget=${dnsTarget.label}")
+            }
             if (firstError == null) firstError = error
             lastError = error
         }
 
-        dnsFallbackTargets().forEach { dnsTarget ->
-            try {
-                Log.d(TAG, "Resolving audio stream videoId=$videoId dnsTarget=${dnsTarget.label}")
-                val result = resolveAudioStream(videoId, dnsTarget)
-                if (dnsTarget is NewPipeDnsTarget.Resolved) {
-                    lastSuccessfulDnsIndex = dnsTarget.index
+        var switchedFromSystem = false
+        try {
+            dnsFallbackTargets().forEach { dnsTarget ->
+                if (dnsTarget != NewPipeDnsTarget.System) {
+                    switchedFromSystem = true
                 }
-                return result
-            } catch (error: IOException) {
-                recordRetryableFailure(error, dnsTarget)
-            } catch (error: ExtractionException) {
-                recordRetryableFailure(error, dnsTarget)
+                try {
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Resolving audio stream videoId=$videoId dnsTarget=${dnsTarget.label}")
+                    }
+                    val result = resolveAudioStream(videoId, dnsTarget)
+                    if (dnsTarget is NewPipeDnsTarget.Resolved) {
+                        lastSuccessfulDnsIndex = dnsTarget.index
+                    }
+                    return result
+                } catch (error: IOException) {
+                    recordRetryableFailure(error, dnsTarget)
+                } catch (error: ExtractionException) {
+                    recordRetryableFailure(error, dnsTarget)
+                }
+            }
+        } finally {
+            if (switchedFromSystem) {
+                configureDownloader(NewPipeDnsTarget.System)
             }
         }
 

@@ -362,6 +362,6 @@ fun OnlineSearch(
 
     LaunchedEffect(Unit) {
         delay(300)
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
     }
 }

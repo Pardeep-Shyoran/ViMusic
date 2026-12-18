@@ -32,6 +32,8 @@
 -dontwarn org.openjsse.javax.net.ssl.SSLSocket
 -dontwarn org.openjsse.net.ssl.OpenJSSE
 -dontwarn org.slf4j.impl.StaticLoggerBinder
+-dontwarn org.slf4j.spi.SLF4JServiceProvider
+-dontwarn ch.qos.logback.**
 
 # NewPipeExtractor / Mozilla Rhino
 -keep class org.mozilla.javascript.** { *; }
@@ -53,12 +55,6 @@
 
 # WebView @JavascriptInterface callbacks (R8 full mode)
 -keepattributes JavascriptInterface
--keepclassmembers class it.vfsfitvnm.vimusic.extractor.NewPipePoTokenProvider** {
-    @android.webkit.JavascriptInterface <methods>;
-}
--keepclassmembers class it.vfsfitvnm.vimusic.extractor.WebViewPoTokenGenerator {
-    @android.webkit.JavascriptInterface <methods>;
-}
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
@@ -71,3 +67,10 @@
 -dontwarn coil3.**
 -keep class * extends coil3.target.GenericViewTarget { *; }
 -keep interface it.vfsfitvnm.vimusic.Database { *; }
+
+# Strip verbose/debug/info logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
