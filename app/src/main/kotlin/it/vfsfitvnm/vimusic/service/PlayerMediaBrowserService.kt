@@ -20,6 +20,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -378,7 +379,10 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
                 Database.songsWithContentLength()
                     .first()
                     .filter { song ->
-                        song.contentLength?.let { cache.isCached(song.song.id, 0, it) } ?: false
+                        val length = song.contentLength?.takeIf { it > 0L }
+                            ?: ContentMetadata.getContentLength(cache.getContentMetadata(song.song.id))
+                                .takeIf { it > 0L }
+                        length != null && cache.isCached(song.song.id, 0, length)
                     }
                     .map(SongWithContentLength::song)
                     .shuffled()

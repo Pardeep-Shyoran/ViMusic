@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("jvm")
     alias(libs.plugins.kotlin.serialization)
@@ -9,7 +11,9 @@ java {
 }
 
 kotlin {
-    jvmToolchain(libs.versions.jvm.get().toInt())
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
 dependencies {

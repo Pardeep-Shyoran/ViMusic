@@ -10,52 +10,63 @@ import androidx.media3.common.MediaMetadata
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.bodies.ContinuationBody
 import it.vfsfitvnm.innertube.requests.playlistPage
+import it.vfsfitvnm.innertube.utils.alignedArtistNamesAndIds
 import it.vfsfitvnm.innertube.utils.plus
 import it.vfsfitvnm.vimusic.models.Song
 
 val Innertube.SongItem.asMediaItem: MediaItem
-    get() = MediaItem.Builder()
-        .setMediaId(key)
-        .setUri(key)
-        .setCustomCacheKey(key)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(info?.name)
-                .setArtist(authors?.joinToString("") { it.name ?: "" })
-                .setAlbumTitle(album?.name)
-                .setArtworkUri(thumbnail?.url?.toUri())
-                .setExtras(
-                    bundleOf(
-                        "albumId" to album?.endpoint?.browseId,
-                        "durationText" to durationText,
-                        "artistNames" to authors?.filter { it.endpoint != null }?.mapNotNull { it.name },
-                        "artistIds" to authors?.mapNotNull { it.endpoint?.browseId },
+    get() {
+        val (artistNames, artistIds) = authors.alignedArtistNamesAndIds() ?: (null to null)
+        return MediaItem.Builder()
+            .setMediaId(key)
+            .setUri(key)
+            .setCustomCacheKey(key)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(info?.name)
+                    .setArtist(authors?.joinToString("") { it.name ?: "" })
+                    .setAlbumTitle(album?.name)
+                    .setArtworkUri(thumbnail?.url?.toUri())
+                    .setExtras(
+                        bundleOf(
+                            "albumId" to album?.endpoint?.browseId,
+                            "durationText" to durationText,
+                            "artistNames" to artistNames,
+                            "artistIds" to artistIds,
+                        )
                     )
-                )
-                .build()
-        )
-        .build()
+                    .build()
+            )
+            .build()
+    }
 
 val Innertube.VideoItem.asMediaItem: MediaItem
-    get() = MediaItem.Builder()
-        .setMediaId(key)
-        .setUri(key)
-        .setCustomCacheKey(key)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(info?.name)
-                .setArtist(authors?.joinToString("") { it.name ?: "" })
-                .setArtworkUri(thumbnail?.url?.toUri())
-                .setExtras(
-                    bundleOf(
-                        "durationText" to durationText,
-                        "artistNames" to if (isOfficialMusicVideo) authors?.filter { it.endpoint != null }?.mapNotNull { it.name } else null,
-                        "artistIds" to if (isOfficialMusicVideo) authors?.mapNotNull { it.endpoint?.browseId } else null,
+    get() {
+        val (artistNames, artistIds) = if (isOfficialMusicVideo) {
+            authors.alignedArtistNamesAndIds() ?: (null to null)
+        } else {
+            null to null
+        }
+        return MediaItem.Builder()
+            .setMediaId(key)
+            .setUri(key)
+            .setCustomCacheKey(key)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(info?.name)
+                    .setArtist(authors?.joinToString("") { it.name ?: "" })
+                    .setArtworkUri(thumbnail?.url?.toUri())
+                    .setExtras(
+                        bundleOf(
+                            "durationText" to durationText,
+                            "artistNames" to artistNames,
+                            "artistIds" to artistIds,
+                        )
                     )
-                )
-                .build()
-        )
-        .build()
+                    .build()
+            )
+            .build()
+    }
 
 val Song.asMediaItem: MediaItem
     get() = MediaItem.Builder()
