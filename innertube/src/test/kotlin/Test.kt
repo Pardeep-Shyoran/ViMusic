@@ -1,12 +1,20 @@
 import it.vfsfitvnm.innertube.Innertube
+import it.vfsfitvnm.innertube.extractor.YoutubeJavaScriptChallenge
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.Context
 import it.vfsfitvnm.innertube.models.ContinuationResponse
+import it.vfsfitvnm.innertube.models.MusicShelfRenderer
+import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.NextResponse
 import it.vfsfitvnm.innertube.models.PlayerResponse
+import it.vfsfitvnm.innertube.models.Runs
 import it.vfsfitvnm.innertube.models.Thumbnail
 import it.vfsfitvnm.innertube.models.bodies.PlayerBody
 import it.vfsfitvnm.innertube.models.maxResolutionOrNull
+import it.vfsfitvnm.innertube.requests.buildPlayerHeaders
+import it.vfsfitvnm.innertube.requests.buildPlayerQueryParams
+import it.vfsfitvnm.innertube.requests.extractAutomixEndpoint
+import it.vfsfitvnm.innertube.requests.extractPlaylistIdFromAlbumUrl
 import it.vfsfitvnm.innertube.requests.findTabBrowseId
 import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.innertube.requests.playlistBrowseFieldMask
@@ -16,6 +24,9 @@ import it.vfsfitvnm.innertube.requests.toLyricsText
 import it.vfsfitvnm.innertube.requests.toPlaylistOrAlbumPage
 import it.vfsfitvnm.innertube.requests.toPlaylistSongsPage
 import it.vfsfitvnm.innertube.requests.toRelatedPage
+import it.vfsfitvnm.innertube.requests.withClientAudioMetadata
+import it.vfsfitvnm.innertube.utils.alignedArtistNamesAndIds
+import it.vfsfitvnm.innertube.utils.from
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
@@ -771,6 +782,186 @@ class Test {
         assertTrue(encoded.contains("\"contentCheckOk\":true"))
         assertFalse(encoded.contains("clientId"))
         assertEquals(16, body.cpn?.length)
+    }
+
+    @Test
+    fun `YoutubeJavaScriptChallenge extracts signatureTimestamp and decodes signatureCipher with Rhino`() {
+        val iframeApi = """
+            var scriptUrl = 'https:\/\/www.youtube.com\/s\/player\/a1b2c3d4\/www-widgetapi.vflset\/www-widgetapi.js';
+        """.trimIndent()
+        assertEquals("a1b2c3d4", YoutubeJavaScriptChallenge.extractPlayerId(iframeApi))
+
+        val samplePlayerJs = """
+            var _yt_player={};
+            var Xy={
+                aa:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c},
+                bb:function(a){a.reverse()},
+                cc:function(a,b){a.splice(0,b)}
+            };
+            var decipher=function(a){a=a.split("");Xy.cc(a,1);Xy.bb(a);Xy.aa(a,2);return a.join("")};
+            var cfg={signatureTimestamp:20145};
+            c&&(c=decipher(decodeURIComponent(c)),a.set(b,encodeURIComponent(c)));
+        """.trimIndent()
+
+        assertEquals(20145L, YoutubeJavaScriptChallenge.extractSignatureTimestamp(samplePlayerJs))
+
+        // Input "ABCDEF" -> splice(0,1) => "BCDEF" -> reverse => "FEDCB" -> swap(0,2) => "DEFCD" wait: F,E,D,C,B -> swap 0 and 2 => "DEFCB"
+        assertEquals("DEFCB", YoutubeJavaScriptChallenge.decodeSignature(samplePlayerJs, "ABCDEF"))
+
+        val cipher = "s=ABCDEF&sp=sig&url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%3Fid%3D123%26itag%3D251"
+        val decodedUrl = YoutubeJavaScriptChallenge.decodeSignatureCipher(cipher, samplePlayerJs)
+        assertEquals("https://rr1.googlevideo.com/videoplayback?id=123&itag=251&sig=DEFCB", decodedUrl)
+
+        // Sandbox check: Java reflection inside JS must fail safely and return null
+        val maliciousScript = """
+            var __decodeSig = function(a) { return java.lang.System.getenv("PATH"); };
+        """.trimIndent()
+        assertNull(YoutubeJavaScriptChallenge.evaluateSignatureWithRhino(maliciousScript, "test"))
+    }
+
+    @Test
+    fun `normalizedLoudnessDb applies +7 offset only for ANDROID_MUSIC and WEB_REMIX`() {
+        val raw = PlayerResponse(
+            playerConfig = PlayerResponse.PlayerConfig(
+                audioConfig = PlayerResponse.PlayerConfig.AudioConfig(loudnessDb = -5.0)
+            )
+        )
+
+        // Default / non-music clients must NOT add +7
+        assertEquals(-5.0f, raw.playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(-5.0f, raw.withClientAudioMetadata(false).playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(-5.0f, raw.playerConfig.audioConfig.normalizedLoudnessDb("ANDROID_VR")!!, 0.001f)
+        assertEquals(-5.0f, raw.playerConfig.audioConfig.normalizedLoudnessDb("IOS")!!, 0.001f)
+        assertEquals(-5.0f, raw.playerConfig.audioConfig.normalizedLoudnessDb("TVHTML5_SIMPLY_EMBEDDED_PLAYER")!!, 0.001f)
+
+        // Music clients MUST add +7
+        assertEquals(2.0f, raw.withClientAudioMetadata(true).playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(2.0f, raw.playerConfig.audioConfig.normalizedLoudnessDb("ANDROID_MUSIC")!!, 0.001f)
+        assertEquals(2.0f, raw.playerConfig.audioConfig.normalizedLoudnessDb("WEB_REMIX")!!, 0.001f)
+    }
+
+    @Test
+    fun `IOS player request adds t, id, cpn query params and X-Goog-Api-Format-Version 2 header`() {
+        val iosParams = buildPlayerQueryParams(
+            clientName = Context.DefaultIOS.client.clientName,
+            videoId = "dQw4w9WgXcQ",
+            cpn = "1234567890abcdef",
+            iosNonceProvider = { "nonce1234567" },
+        )
+        assertEquals("nonce1234567", iosParams["t"])
+        assertEquals("dQw4w9WgXcQ", iosParams["id"])
+        assertEquals("1234567890abcdef", iosParams["cpn"])
+
+        val iosHeaders = buildPlayerHeaders(Context.DefaultIOS)
+        assertEquals("2", iosHeaders["X-Goog-Api-Format-Version"])
+
+        val okRequest = Innertube.buildPostRequest(
+            pathOrUrl = Innertube.youtubePlayer,
+            jsonBody = "{}",
+            context = Context.DefaultIOS,
+            queryParams = iosParams,
+            extraHeaders = iosHeaders,
+            omitMusicOrigin = true,
+        )
+        assertEquals("2", okRequest.header("X-Goog-Api-Format-Version"))
+        assertNull(okRequest.header("Origin"))
+        assertEquals("dQw4w9WgXcQ", okRequest.url.queryParameter("id"))
+        assertEquals("1234567890abcdef", okRequest.url.queryParameter("cpn"))
+        assertEquals("nonce1234567", okRequest.url.queryParameter("t"))
+        assertEquals("false", okRequest.url.queryParameter("prettyPrint"))
+
+        val bodyWithSts = PlayerBody(videoId = "dQw4w9WgXcQ").withSignatureTimestampIfMissing(20145L)
+        assertEquals(20145L, bodyWithSts.playbackContext?.contentPlaybackContext?.signatureTimestamp)
+    }
+
+    @Test
+    fun `item keys, album URL parsing, nextPage automix guard, artistItem empty runs, and artist alignment are crash-safe`() {
+        // Safe Item.key without !! NPE
+        val nullSong = Innertube.SongItem(null, null, null, null, null)
+        val nullVideo = Innertube.VideoItem(null, null, null, null, null)
+        val nullAlbum = Innertube.AlbumItem(null, null, null, null)
+        val nullArtist = Innertube.ArtistItem(null, null, null)
+        val nullPlaylist = Innertube.PlaylistItem(null, null, null, null)
+        assertEquals("", nullSong.key)
+        assertEquals("", nullVideo.key)
+        assertEquals("", nullAlbum.key)
+        assertEquals("", nullArtist.key)
+        assertEquals("", nullPlaylist.key)
+
+        // Album URL parsing safely handles valid, relative, malformed, and null URLs
+        assertEquals(
+            "OLAK5uy_abc",
+            extractPlaylistIdFromAlbumUrl("https://music.youtube.com/playlist?list=OLAK5uy_abc")
+        )
+        assertEquals(
+            "OLAK5uy_rel",
+            extractPlaylistIdFromAlbumUrl("/playlist?list=OLAK5uy_rel")
+        )
+        assertNull(extractPlaylistIdFromAlbumUrl("http://[::1"))
+        assertNull(extractPlaylistIdFromAlbumUrl("   "))
+        assertNull(extractPlaylistIdFromAlbumUrl(null))
+
+        // NextPage automix guard ignores null/blank playlistId
+        val nullAutomixPanel = NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer(
+            contents = listOf(
+                NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer.Content(
+                    playlistPanelVideoRenderer = null,
+                    automixPreviewVideoRenderer = NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer.Content.AutomixPreviewVideoRenderer(
+                        content = NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer.Content.AutomixPreviewVideoRenderer.Content(
+                            automixPlaylistVideoRenderer = NextResponse.MusicQueueRenderer.Content.PlaylistPanelRenderer.Content.AutomixPreviewVideoRenderer.Content.AutomixPlaylistVideoRenderer(
+                                navigationEndpoint = NavigationEndpoint(
+                                    watchEndpoint = null,
+                                    watchPlaylistEndpoint = NavigationEndpoint.Endpoint.WatchPlaylist(
+                                        params = "p",
+                                        playlistId = null,
+                                    ),
+                                    browseEndpoint = null,
+                                    searchEndpoint = null,
+                                )
+                            )
+                        )
+                    ),
+                )
+            ),
+            continuations = null,
+        )
+        assertNull(nullAutomixPanel.extractAutomixEndpoint())
+
+        // ArtistItem.from handles empty otherRuns without NoSuchElementException
+        val artistContentJson = """
+            {
+              "musicResponsiveListItemRenderer": {
+                "navigationEndpoint": { "browseEndpoint": { "browseId": "UC_ARTIST" } },
+                "flexColumns": [
+                  {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                      "text": { "runs": [{ "text": "Artist Name" }] }
+                    }
+                  },
+                  {
+                    "musicResponsiveListItemFlexColumnRenderer": {
+                      "text": { "runs": [] }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val artistContent = json.decodeFromString<MusicShelfRenderer.Content>(artistContentJson)
+        val parsedArtist = Innertube.ArtistItem.from(artistContent)
+        assertNotNull(parsedArtist)
+        assertNull(parsedArtist?.subscribersCountText)
+
+        // alignedArtistNamesAndIds aligns names and browseIds even when an endpoint has null browseId
+        val authors = listOf(
+            Innertube.Info("Artist A", NavigationEndpoint.Endpoint.Browse(browseId = "UC_A")),
+            Innertube.Info(" & ", null),
+            Innertube.Info("No BrowseId", NavigationEndpoint.Endpoint.Browse(browseId = null)),
+            Innertube.Info("Artist B", NavigationEndpoint.Endpoint.Browse(browseId = "UC_B")),
+        )
+        val (names, ids) = authors.alignedArtistNamesAndIds()!!
+        assertEquals(listOf("Artist A", "Artist B"), names)
+        assertEquals(listOf("UC_A", "UC_B"), ids)
     }
 
     @Ignore("Live network smoke test - run manually with internet access")

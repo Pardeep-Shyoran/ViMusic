@@ -1,8 +1,5 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.client.call.body
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.ContinuationResponse
@@ -48,19 +45,21 @@ internal val playlistContinuationFieldMask =
         "onResponseReceivedActions.appendContinuationItemsAction.continuationItems(${Innertube.musicResponsiveListItemRendererMask},continuationItemRenderer)"
 
 suspend fun Innertube.playlistPage(body: BrowseBody) = runCatchingNonCancellable {
-    val response = client.post(browse) {
-        setBody(body)
-        mask(playlistBrowseFieldMask)
-    }.body<BrowseResponse>()
+    val response = post<BrowseBody, BrowseResponse>(
+        pathOrUrl = browse,
+        body = body,
+        mask = playlistBrowseFieldMask,
+    )
 
     response.toPlaylistOrAlbumPage()
 }
 
 suspend fun Innertube.playlistPage(body: ContinuationBody) = runCatchingNonCancellable {
-    val response = client.post(browse) {
-        setBody(body)
-        mask(playlistContinuationFieldMask)
-    }.body<ContinuationResponse>()
+    val response = post<ContinuationBody, ContinuationResponse>(
+        pathOrUrl = browse,
+        body = body,
+        mask = playlistContinuationFieldMask,
+    )
 
     response.toPlaylistSongsPage()
 }

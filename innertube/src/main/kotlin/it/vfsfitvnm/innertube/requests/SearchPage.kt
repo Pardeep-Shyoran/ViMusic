@@ -1,8 +1,5 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.client.call.body
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.ContinuationResponse
 import it.vfsfitvnm.innertube.models.MusicShelfRenderer
@@ -15,10 +12,11 @@ suspend fun <T : Innertube.Item> Innertube.searchPage(
     body: SearchBody,
     fromMusicShelfRendererContent: (MusicShelfRenderer.Content) -> T?
 ) = runCatchingNonCancellable {
-    val response = client.post(search) {
-        setBody(body)
-        mask("contents.tabbedSearchResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents.musicShelfRenderer(continuations,contents.$musicResponsiveListItemRendererMask)")
-    }.body<SearchResponse>()
+    val response = post<SearchBody, SearchResponse>(
+        pathOrUrl = search,
+        body = body,
+        mask = "contents.tabbedSearchResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents.musicShelfRenderer(continuations,contents.$musicResponsiveListItemRendererMask)",
+    )
 
     response
         .contents
@@ -38,10 +36,11 @@ suspend fun <T : Innertube.Item> Innertube.searchPage(
     body: ContinuationBody,
     fromMusicShelfRendererContent: (MusicShelfRenderer.Content) -> T?
 ) = runCatchingNonCancellable {
-    val response = client.post(search) {
-        setBody(body)
-        mask("continuationContents.musicShelfContinuation(continuations,contents.$musicResponsiveListItemRendererMask)")
-    }.body<ContinuationResponse>()
+    val response = post<ContinuationBody, ContinuationResponse>(
+        pathOrUrl = search,
+        body = body,
+        mask = "continuationContents.musicShelfContinuation(continuations,contents.$musicResponsiveListItemRendererMask)",
+    )
 
     response
         .continuationContents

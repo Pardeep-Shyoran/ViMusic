@@ -1,8 +1,5 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.client.call.body
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.ContinuationResponse
@@ -19,10 +16,10 @@ suspend fun <T : Innertube.Item> Innertube.itemsPage(
     fromMusicResponsiveListItemRenderer: (MusicResponsiveListItemRenderer) -> T? = { null },
     fromMusicTwoRowItemRenderer: (MusicTwoRowItemRenderer) -> T? = { null },
 ) = runCatchingNonCancellable {
-    val response = client.post(browse) {
-        setBody(body)
-//        mask("contents.singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(musicPlaylistShelfRenderer(continuations,contents.$musicResponsiveListItemRendererMask),gridRenderer(continuations,items.$musicTwoRowItemRendererMask))")
-    }.body<BrowseResponse>()
+    val response = post<BrowseBody, BrowseResponse>(
+        pathOrUrl = browse,
+        body = body,
+    )
 
     val sectionListRendererContent = response
         .contents
@@ -50,10 +47,10 @@ suspend fun <T : Innertube.Item> Innertube.itemsPage(
     fromMusicResponsiveListItemRenderer: (MusicResponsiveListItemRenderer) -> T? = { null },
     fromMusicTwoRowItemRenderer: (MusicTwoRowItemRenderer) -> T? = { null },
 ) = runCatchingNonCancellable {
-    val response = client.post(browse) {
-        setBody(body)
-//        mask("contents.singleColumnBrowseResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents(musicPlaylistShelfRenderer(continuations,contents.$musicResponsiveListItemRendererMask),gridRenderer(continuations,items.$musicTwoRowItemRendererMask))")
-    }.body<ContinuationResponse>()
+    val response = post<ContinuationBody, ContinuationResponse>(
+        pathOrUrl = browse,
+        body = body,
+    )
 
     itemsPageFromMusicShelRendererOrGridRenderer(
         musicShelfRenderer = response

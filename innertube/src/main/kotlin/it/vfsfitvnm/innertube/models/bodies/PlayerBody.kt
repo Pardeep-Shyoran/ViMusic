@@ -13,6 +13,19 @@ data class PlayerBody(
     val racyCheckOk: Boolean = true,
     val playbackContext: PlaybackContext? = null,
 ) {
+    fun withSignatureTimestampIfMissing(signatureTimestamp: Long?): PlayerBody {
+        if (signatureTimestamp == null || playbackContext?.contentPlaybackContext?.signatureTimestamp != null) {
+            return this
+        }
+        val updatedContentContext = playbackContext?.contentPlaybackContext?.copy(
+            signatureTimestamp = signatureTimestamp
+        ) ?: PlaybackContext.ContentPlaybackContext(signatureTimestamp = signatureTimestamp)
+
+        return copy(
+            playbackContext = PlaybackContext(contentPlaybackContext = updatedContentContext)
+        )
+    }
+
     @Serializable
     data class PlaybackContext(
         val contentPlaybackContext: ContentPlaybackContext,

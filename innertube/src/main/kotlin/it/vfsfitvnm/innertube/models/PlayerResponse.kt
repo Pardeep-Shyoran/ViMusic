@@ -12,6 +12,9 @@ data class PlayerResponse(
     @Transient val resolvedUserAgent: String? = null,
     @Transient val resolvedClientName: String? = null,
 ) {
+    val normalizedLoudnessDb: Float?
+        get() = playerConfig?.audioConfig?.normalizedLoudnessDb(resolvedClientName)
+
     @Serializable
     data class PlayabilityStatus(
         val status: String? = null,
@@ -25,10 +28,17 @@ data class PlayerResponse(
         @Serializable
         data class AudioConfig(
             private val loudnessDb: Double? = null,
+            @Transient internal val isMusicClient: Boolean = false,
         ) {
-            // For music clients only
+            // Apply +7 dB offset only for music clients (ANDROID_MUSIC, WEB_REMIX)
             val normalizedLoudnessDb: Float?
-                get() = loudnessDb?.plus(7)?.toFloat()
+                get() = normalizedLoudnessDb(isMusicClient)
+
+            fun normalizedLoudnessDb(clientName: String?): Float? =
+                normalizedLoudnessDb(clientName in Context.MUSIC_CLIENT_NAMES)
+
+            private fun normalizedLoudnessDb(applyMusicOffset: Boolean): Float? =
+                loudnessDb?.let { if (applyMusicOffset) it + 7.0 else it }?.toFloat()
         }
     }
 

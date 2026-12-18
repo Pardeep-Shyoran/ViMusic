@@ -4,16 +4,16 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 internal data class SearchSongResponse(
-    val data: Data
+    val data: Data? = null,
 ) {
     @Serializable
-    internal data  class Data(
-        val info: List<Info>
+    internal data class Data(
+        val info: List<Info>? = null,
     ) {
         @Serializable
         internal data class Info(
-            val duration: Long,
-            val hash: String
+            val duration: Long? = null,
+            val hash: String? = null,
         )
     }
 }

@@ -23,17 +23,26 @@ data class Context(
         val osVersion: String? = null,
         val userAgent: String? = null,
         @Transient val clientId: Int? = null,
-    )
+        @Transient val apiFormatVersion: Int? = null,
+    ) {
+        val isMusicClient: Boolean
+            get() = clientName in MUSIC_CLIENT_NAMES
+    }
 
     @Serializable
     data class ThirdParty(
         val embedUrl: String,
     )
 
+    val isMusicClient: Boolean
+        get() = client.isMusicClient
+
     fun withVisitorData(visitorData: String?): Context =
         if (visitorData.isNullOrBlank()) this else copy(client = client.copy(visitorData = visitorData))
 
     companion object {
+        val MUSIC_CLIENT_NAMES = setOf("ANDROID_MUSIC", "WEB_REMIX")
+
         val DefaultWeb = Context(
             client = Client(
                 clientName = "WEB_REMIX",
@@ -70,6 +79,7 @@ data class Context(
                 osVersion = "18.3.2.22D82",
                 userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
                 clientId = 5,
+                apiFormatVersion = 2,
             )
         )
 

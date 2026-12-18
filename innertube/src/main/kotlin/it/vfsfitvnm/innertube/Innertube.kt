@@ -1,88 +1,76 @@
 package it.vfsfitvnm.innertube
 
-import io.ktor.client.HttpClient
-import io.ktor.client.call.body
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.compression.ContentEncoding
-import io.ktor.client.plugins.compression.brotli
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.plugins.defaultRequest
-import io.ktor.client.request.HttpRequestBuilder
-import io.ktor.client.request.HttpRequestPipeline
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.serialization.kotlinx.json.json
-import io.ktor.util.AttributeKey
 import it.vfsfitvnm.innertube.models.Context
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.Runs
 import it.vfsfitvnm.innertube.models.Thumbnail
+import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.brotli.BrotliInterceptor
 
 object Innertube {
+    private const val MUSIC_BASE_URL = "https://music.youtube.com"
+    private const val YOUTUBE_API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+    private const val MAX_RETRIES = 2
+    private const val BASE_RETRY_DELAY_MS = 250L
+    private const val RETRY_JITTER_MS = 150
+    private const val MAX_RETRY_DELAY_MS = 5_000L
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val RETRYABLE_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+
+    @OptIn(ExperimentalSerializationApi::class)
+    internal val json: Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        encodeDefaults = true
+    }
+
     internal val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .addInterceptor(BrotliInterceptor)
             .connectTimeout(16, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
+            .writeTimeout(16, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    private val omitMusicOriginHeadersKey = AttributeKey<Boolean>("OmitMusicOriginHeaders")
+    internal class HttpException(
+        val statusCode: Int,
+        val statusMessage: String,
+    ) : IOException("HTTP $statusCode $statusMessage".trim())
 
-    val client = HttpClient(OkHttp) {
-        engine {
-            preconfigured = okHttpClient
-        }
-
-        expectSuccess = true
-
-        install(ContentNegotiation) {
-            @OptIn(ExperimentalSerializationApi::class)
-            json(Json {
-                ignoreUnknownKeys = true
-                explicitNulls = false
-                encodeDefaults = true
-            })
-        }
-
-        install(ContentEncoding) {
-            brotli()
-            gzip()
-            deflate()
-        }
-
-        defaultRequest {
-            url(scheme = "https", host = "music.youtube.com") {
-                headers.append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                headers.append(HttpHeaders.UserAgent, Context.DefaultWeb.client.userAgent!!)
-                headers.append("X-Goog-Api-Key", "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8")
-                headers.append("Origin", "https://music.youtube.com")
-                headers.append("Referer", "https://music.youtube.com/")
-                parameters.append("prettyPrint", "false")
-            }
-        }
-    }.apply {
-        requestPipeline.intercept(HttpRequestPipeline.State) {
-            if (context.attributes.getOrNull(omitMusicOriginHeadersKey) == true) {
-                context.headers.remove("Origin")
-                context.headers.remove("Referer")
-            }
-        }
-    }
+    private data class CallResult(
+        val code: Int,
+        val message: String,
+        val retryAfterMs: Long?,
+        val bodyText: String,
+    )
 
     internal const val browse = "/youtubei/v1/browse"
     internal const val next = "/youtubei/v1/next"
@@ -127,8 +115,10 @@ object Innertube {
         private val omitMusicOrigin: Boolean,
     ) {
         private val mutex = Mutex()
+
         @Volatile
         private var cachedVisitorData: String? = null
+
         @Volatile
         private var fetchedAtMs: Long = 0L
 
@@ -151,31 +141,21 @@ object Innertube {
                     return@withLock rechecked
                 }
 
-                val fetched = runCatching {
-                    client.post(visitorIdUrl) {
-                        if ("prettyPrint" !in url.parameters) {
-                            url.parameters.append("prettyPrint", "false")
-                        }
-                        applyClientContext(context)
-                        if (omitMusicOrigin) {
-                            attributes.put(omitMusicOriginHeadersKey, true)
-                        }
-                        setBody(VisitorIdRequest(context))
-                    }.body<VisitorIdResponse>().responseContext?.visitorData
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
-                    val html = client.get(swJsDataUrl) {
-                        context.client.userAgent?.let {
-                            headers.remove(HttpHeaders.UserAgent)
-                            header(HttpHeaders.UserAgent, it)
-                        }
-                        if (omitMusicOrigin) {
-                            headers.remove("Origin")
-                            headers.remove("Referer")
-                            attributes.put(omitMusicOriginHeadersKey, true)
-                        }
-                    }.bodyAsText()
+                val fetched = runCatchingNonCancellable {
+                    post<VisitorIdRequest, VisitorIdResponse>(
+                        pathOrUrl = visitorIdUrl,
+                        body = VisitorIdRequest(context),
+                        context = context,
+                        omitMusicOrigin = omitMusicOrigin,
+                    ).responseContext?.visitorData
+                }?.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatchingNonCancellable {
+                    val html = getText(
+                        url = swJsDataUrl,
+                        userAgent = context.client.userAgent,
+                        omitMusicOrigin = omitMusicOrigin,
+                    )
                     VISITOR_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)
-                }.getOrNull()?.takeIf { it.isNotBlank() }
+                }?.getOrNull()?.takeIf { it.isNotBlank() }
 
                 if (fetched != null) {
                     cachedVisitorData = fetched
@@ -199,6 +179,193 @@ object Innertube {
         swJsDataUrl = youtubeSwJsDataEndpoint,
         omitMusicOrigin = true,
     )
+
+    internal suspend inline fun <reified Req, reified Res> post(
+        pathOrUrl: String,
+        body: Req,
+        context: Context? = null,
+        mask: String? = null,
+        queryParams: Map<String, String> = emptyMap(),
+        extraHeaders: Map<String, String> = emptyMap(),
+        omitMusicOrigin: Boolean? = null,
+    ): Res {
+        val payload = json.encodeToString(body)
+        val request = buildPostRequest(
+            pathOrUrl = pathOrUrl,
+            jsonBody = payload,
+            context = context,
+            mask = mask,
+            queryParams = queryParams,
+            extraHeaders = extraHeaders,
+            omitMusicOrigin = omitMusicOrigin,
+        )
+        val responseText = executeText(request)
+        return json.decodeFromString(responseText)
+    }
+
+    internal suspend fun getText(
+        url: String,
+        userAgent: String? = Context.DefaultWeb.client.userAgent,
+        omitMusicOrigin: Boolean = false,
+    ): String {
+        val request = Request.Builder()
+            .url(resolveHttpUrl(url, addPrettyPrint = false))
+            .apply {
+                userAgent?.let { header("User-Agent", it) }
+                if (!omitMusicOrigin) {
+                    header("Origin", MUSIC_BASE_URL)
+                    header("Referer", "$MUSIC_BASE_URL/")
+                }
+            }
+            .get()
+            .build()
+        return executeText(request)
+    }
+
+    internal fun buildPostRequest(
+        pathOrUrl: String,
+        jsonBody: String,
+        context: Context? = null,
+        mask: String? = null,
+        queryParams: Map<String, String> = emptyMap(),
+        extraHeaders: Map<String, String> = emptyMap(),
+        omitMusicOrigin: Boolean? = null,
+    ): Request {
+        val url = resolveHttpUrl(pathOrUrl, addPrettyPrint = true, queryParams = queryParams)
+        val shouldOmitOrigin = omitMusicOrigin
+            ?: (context != null && context.client.clientName != Context.DefaultWeb.client.clientName)
+
+        return Request.Builder()
+            .url(url)
+            .apply {
+                header("X-Goog-Api-Key", YOUTUBE_API_KEY)
+                val userAgent = context?.client?.userAgent ?: Context.DefaultWeb.client.userAgent
+                userAgent?.let { header("User-Agent", it) }
+
+                if (!shouldOmitOrigin) {
+                    header("Origin", MUSIC_BASE_URL)
+                    header("Referer", "$MUSIC_BASE_URL/")
+                }
+
+                if (context != null) {
+                    context.client.clientId?.let { header("X-YouTube-Client-Name", it.toString()) }
+                    header("X-YouTube-Client-Version", context.client.clientVersion)
+                    context.client.visitorData?.let { header("X-Goog-Visitor-Id", it) }
+                    context.client.apiFormatVersion?.let {
+                        header("X-Goog-Api-Format-Version", it.toString())
+                    }
+                }
+
+                mask?.let { header("X-Goog-FieldMask", it) }
+                for ((name, value) in extraHeaders) {
+                    header(name, value)
+                }
+            }
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+    }
+
+    private fun resolveHttpUrl(
+        pathOrUrl: String,
+        addPrettyPrint: Boolean,
+        queryParams: Map<String, String> = emptyMap(),
+    ): HttpUrl {
+        val baseUrl = if (pathOrUrl.startsWith("https://") || pathOrUrl.startsWith("http://")) {
+            pathOrUrl.toHttpUrl()
+        } else {
+            val normalizedPath = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+            "$MUSIC_BASE_URL$normalizedPath".toHttpUrl()
+        }
+
+        return baseUrl.newBuilder().apply {
+            if (addPrettyPrint && baseUrl.queryParameter("prettyPrint") == null) {
+                addQueryParameter("prettyPrint", "false")
+            }
+            for ((name, value) in queryParams) {
+                setQueryParameter(name, value)
+            }
+        }.build()
+    }
+
+    private suspend fun executeText(
+        request: Request,
+        maxRetries: Int = MAX_RETRIES,
+    ): String {
+        var lastError: Throwable? = null
+        for (attempt in 0..maxRetries) {
+            val result = try {
+                awaitCall(request)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == maxRetries) throw e
+                delay(retryDelayMs(attempt, retryAfterMs = null))
+                continue
+            }
+
+            if (result.code in 200..299) {
+                return result.bodyText
+            }
+
+            val error = HttpException(result.code, result.message)
+            lastError = error
+            if (result.code !in RETRYABLE_STATUS_CODES || attempt == maxRetries) {
+                throw error
+            }
+            delay(retryDelayMs(attempt, result.retryAfterMs))
+        }
+        throw (lastError ?: IOException("Request failed for ${request.url}"))
+    }
+
+    private suspend fun awaitCall(request: Request): CallResult =
+        suspendCancellableCoroutine { continuation ->
+            val call = okHttpClient.newCall(request)
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!continuation.isCancelled) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        try {
+                            val bodyText = res.body.string()
+                            val retryAfterMs = parseRetryAfterMs(res.header("Retry-After"))
+                            if (!continuation.isCancelled) {
+                                continuation.resume(
+                                    CallResult(
+                                        code = res.code,
+                                        message = res.message,
+                                        retryAfterMs = retryAfterMs,
+                                        bodyText = bodyText,
+                                    )
+                                )
+                            }
+                        } catch (e: IOException) {
+                            if (!continuation.isCancelled) {
+                                continuation.resumeWithException(e)
+                            }
+                        }
+                    }
+                }
+            })
+        }
+
+    internal fun parseRetryAfterMs(header: String?): Long? {
+        val seconds = header?.trim()?.toLongOrNull() ?: return null
+        return (seconds.coerceAtLeast(0L) * 1000L).coerceAtMost(MAX_RETRY_DELAY_MS)
+    }
+
+    private fun retryDelayMs(attempt: Int, retryAfterMs: Long?): Long {
+        val baseMs = retryAfterMs ?: (BASE_RETRY_DELAY_MS * (1L shl attempt))
+        val jitterMs = secureRandom.nextInt(RETRY_JITTER_MS + 1).toLong()
+        return (baseMs + jitterMs).coerceAtMost(MAX_RETRY_DELAY_MS)
+    }
 
     /**
      * Generates a 16-character Client Playback Nonce (CPN) expected by Innertube player requests.
@@ -235,36 +402,9 @@ object Innertube {
     suspend fun getYoutubeVisitorData(forceRefresh: Boolean = false): String? =
         youtubeVisitorDataCache.get(forceRefresh)
 
-    internal fun HttpRequestBuilder.applyClientContext(context: Context) {
-        context.client.userAgent?.let {
-            headers.remove(HttpHeaders.UserAgent)
-            header(HttpHeaders.UserAgent, it)
-        }
-        headers.remove("X-YouTube-Client-Name")
-        context.client.clientId?.let {
-            header("X-YouTube-Client-Name", it.toString())
-        }
-        headers.remove("X-YouTube-Client-Version")
-        header("X-YouTube-Client-Version", context.client.clientVersion)
-        headers.remove("X-Goog-Visitor-Id")
-        context.client.visitorData?.let {
-            header("X-Goog-Visitor-Id", it)
-        }
-        if (context.client.clientName != Context.DefaultWeb.client.clientName) {
-            headers.remove("Origin")
-            headers.remove("Referer")
-            attributes.put(omitMusicOriginHeadersKey, true)
-        } else {
-            attributes.remove(omitMusicOriginHeadersKey)
-        }
-    }
-
     internal const val musicResponsiveListItemRendererMask = "musicResponsiveListItemRenderer(flexColumns,fixedColumns,thumbnail,navigationEndpoint)"
     internal const val musicTwoRowItemRendererMask = "musicTwoRowItemRenderer(thumbnailRenderer,title,subtitle,navigationEndpoint)"
     const val playlistPanelVideoRendererMask = "playlistPanelVideoRenderer(title,navigationEndpoint,longBylineText,shortBylineText,thumbnail,lengthText)"
-
-    internal fun HttpRequestBuilder.mask(value: String = "*") =
-        header("X-Goog-FieldMask", value)
 
     data class Info<T : NavigationEndpoint.Endpoint>(
         val name: String?,
@@ -301,7 +441,7 @@ object Innertube {
         val durationText: String?,
         override val thumbnail: Thumbnail?
     ) : Item() {
-        override val key get() = info!!.endpoint!!.videoId!!
+        override val key get() = info?.endpoint?.videoId.orEmpty()
 
         companion object
     }
@@ -313,7 +453,7 @@ object Innertube {
         val durationText: String?,
         override val thumbnail: Thumbnail?
     ) : Item() {
-        override val key get() = info!!.endpoint!!.videoId!!
+        override val key get() = info?.endpoint?.videoId.orEmpty()
 
         val isOfficialMusicVideo: Boolean
             get() = info
@@ -338,7 +478,7 @@ object Innertube {
         val year: String?,
         override val thumbnail: Thumbnail?
     ) : Item() {
-        override val key get() = info!!.endpoint!!.browseId!!
+        override val key get() = info?.endpoint?.browseId.orEmpty()
 
         companion object
     }
@@ -348,7 +488,7 @@ object Innertube {
         val subscribersCountText: String?,
         override val thumbnail: Thumbnail?
     ) : Item() {
-        override val key get() = info!!.endpoint!!.browseId!!
+        override val key get() = info?.endpoint?.browseId.orEmpty()
 
         companion object
     }
@@ -359,7 +499,7 @@ object Innertube {
         val songCount: Int?,
         override val thumbnail: Thumbnail?
     ) : Item() {
-        override val key get() = info!!.endpoint!!.browseId!!
+        override val key get() = info?.endpoint?.browseId.orEmpty()
 
         companion object
     }

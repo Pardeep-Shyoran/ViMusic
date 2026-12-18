@@ -1,21 +1,27 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.http.Url
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.bodies.BrowseBody
+import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
+private val ALBUM_BASE_URL = "https://music.youtube.com".toHttpUrl()
 
 suspend fun Innertube.albumPage(body: BrowseBody): Result<Innertube.PlaylistOrAlbumPage>? {
-    return playlistPage(body)?.map { album ->
-        album.url?.let { Url(it).parameters["list"] }?.let { playlistId ->
-            playlistPage(BrowseBody(browseId = "VL$playlistId"))
+    val baseResult = playlistPage(body) ?: return null
+    return runCatchingNonCancellable {
+        val initialAlbum = baseResult.getOrThrow()
+        val playlistId = extractPlaylistIdFromAlbumUrl(initialAlbum.url)
+        val album = playlistId?.let { id ->
+            playlistPage(BrowseBody(browseId = "VL$id"))
                 ?.getOrNull()
                 ?.takeIf { !it.songsPage?.items.isNullOrEmpty() }
                 ?.let { playlist ->
-                    album.copy(songsPage = playlist.songsPage)
+                    initialAlbum.copy(songsPage = playlist.songsPage)
                 }
-        } ?: album
-    }?.map { album ->
+        } ?: initialAlbum
+
         val albumInfo = Innertube.Info(
             name = album.title,
             endpoint = NavigationEndpoint.Endpoint.Browse(
@@ -36,4 +42,11 @@ suspend fun Innertube.albumPage(body: BrowseBody): Result<Innertube.PlaylistOrAl
             )
         )
     }
+}
+
+internal fun extractPlaylistIdFromAlbumUrl(url: String?): String? {
+    val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatchingNonCancellable {
+        ALBUM_BASE_URL.resolve(raw)?.queryParameter("list")?.takeIf { it.isNotBlank() }
+    }?.getOrNull()
 }

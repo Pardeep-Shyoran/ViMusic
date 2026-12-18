@@ -1,8 +1,5 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.client.call.body
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.MusicCarouselShelfRenderer
@@ -16,10 +13,11 @@ import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
 
 suspend fun Innertube.artistPage(body: BrowseBody): Result<Innertube.ArtistPage>? =
     runCatchingNonCancellable {
-        val response = client.post(browse) {
-            setBody(body)
-            mask("contents,header")
-        }.body<BrowseResponse>()
+        val response = post<BrowseBody, BrowseResponse>(
+            pathOrUrl = browse,
+            body = body,
+            mask = "contents,header",
+        )
 
         response.toArtistPage()
     }

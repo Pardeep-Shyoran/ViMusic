@@ -1,8 +1,5 @@
 package it.vfsfitvnm.innertube.requests
 
-import io.ktor.client.call.body
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.MusicCarouselShelfRenderer
@@ -15,10 +12,11 @@ import it.vfsfitvnm.innertube.utils.from
 import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
 
 suspend fun Innertube.relatedPage(body: NextBody) = runCatchingNonCancellable {
-    val nextResponse = client.post(next) {
-        setBody(body)
-        mask("contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer(endpoint,title)")
-    }.body<NextResponse>()
+    val nextResponse = post<NextBody, NextResponse>(
+        pathOrUrl = next,
+        body = body,
+        mask = "contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer(endpoint,title)",
+    )
 
     val browseId = nextResponse.findTabBrowseId(
         pageType = "MUSIC_PAGE_TYPE_TRACK_RELATED",
@@ -26,10 +24,11 @@ suspend fun Innertube.relatedPage(body: NextBody) = runCatchingNonCancellable {
         fallbackBrowseIdPrefix = "MPTR",
     ) ?: return@runCatchingNonCancellable null
 
-    val response = client.post(browse) {
-        setBody(BrowseBody(browseId = browseId))
-        mask("contents.sectionListRenderer.contents.musicCarouselShelfRenderer(header.musicCarouselShelfBasicHeaderRenderer(title,strapline),contents($musicResponsiveListItemRendererMask,$musicTwoRowItemRendererMask))")
-    }.body<BrowseResponse>()
+    val response = post<BrowseBody, BrowseResponse>(
+        pathOrUrl = browse,
+        body = BrowseBody(browseId = browseId),
+        mask = "contents.sectionListRenderer.contents.musicCarouselShelfRenderer(header.musicCarouselShelfBasicHeaderRenderer(title,strapline),contents($musicResponsiveListItemRendererMask,$musicTwoRowItemRendererMask))",
+    )
 
     response.toRelatedPage()
 }
