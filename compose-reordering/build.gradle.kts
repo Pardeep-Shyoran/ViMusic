@@ -1,11 +1,11 @@
 plugins {
     id("com.android.library")
-    kotlin("android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "it.vfsfitvnm.compose.reordering"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 21
@@ -18,10 +18,6 @@ android {
         }
     }
 
-    sourceSets.all {
-        kotlin.srcDir("src/$name/kotlin")
-    }
-
     buildFeatures {
         compose = true
     }
@@ -30,17 +26,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = libs.versions.compose.compiler.get()
-    }
-
-    kotlinOptions {
-        freeCompilerArgs += "-Xcontext-receivers"
-        jvmTarget = "17"
-    }
+kotlin {
+    jvmToolchain(libs.versions.jvm.get().toInt())
 }
 
 dependencies {
+    implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)
 }
