@@ -348,7 +348,7 @@ fun Queue(
                                         }
                                     }
                                 )
-                                .animateItemPlacement(reorderingState = reorderingState)
+                                .animateItemPlacement(scope = this, reorderingState = reorderingState)
                                 .draggedItem(
                                     reorderingState = reorderingState,
                                     index = window.firstPeriodIndex

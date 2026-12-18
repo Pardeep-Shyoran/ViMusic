@@ -27,19 +27,19 @@ val settingsRoute = Route0("settingsRoute")
 @ExperimentalFoundationApi
 @Composable
 inline fun RouteHandlerScope.globalRoutes() {
-    albumRoute { browseId ->
+    albumRoute(this) { browseId ->
         AlbumScreen(
             browseId = browseId ?: error("browseId cannot be null")
         )
     }
 
-    artistRoute { browseId ->
+    artistRoute(this) { browseId ->
         ArtistScreen(
             browseId = browseId ?: error("browseId cannot be null")
         )
     }
 
-    playlistRoute { browseId ->
+    playlistRoute(this) { browseId ->
         PlaylistScreen(
             browseId = browseId ?: error("browseId cannot be null")
         )
