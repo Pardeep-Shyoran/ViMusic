@@ -19,13 +19,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.paint
@@ -121,6 +124,49 @@ fun OnlineSearch(
 
     val lazyListState = rememberLazyListState()
 
+    val textFieldState = remember {
+        TextFieldState(
+            initialText = textFieldValue.text,
+            initialSelection = textFieldValue.selection
+        )
+    }
+    val currentTextFieldValue by rememberUpdatedState(textFieldValue)
+    val currentOnTextFieldValueChanged by rememberUpdatedState(onTextFieldValueChanged)
+    val pendingDispatches = remember { ArrayDeque<TextFieldValue>() }
+
+    LaunchedEffect(textFieldValue) {
+        val matchIndex = pendingDispatches.indexOfFirst {
+            it.text == textFieldValue.text && it.selection == textFieldValue.selection
+        }
+        if (matchIndex >= 0) {
+            repeat(matchIndex + 1) { pendingDispatches.removeFirst() }
+            return@LaunchedEffect
+        }
+        pendingDispatches.clear()
+        if (textFieldState.text.toString() != textFieldValue.text ||
+            textFieldState.selection != textFieldValue.selection
+        ) {
+            textFieldState.edit {
+                replace(0, length, textFieldValue.text)
+                selection = textFieldValue.selection
+            }
+        }
+    }
+
+    LaunchedEffect(textFieldState) {
+        snapshotFlow { textFieldState.text.toString() to textFieldState.selection }
+            .collect { (text, selection) ->
+                if (text != currentTextFieldValue.text || selection != currentTextFieldValue.selection) {
+                    val updated = TextFieldValue(text = text, selection = selection)
+                    if (pendingDispatches.size >= 32) {
+                        pendingDispatches.removeFirst()
+                    }
+                    pendingDispatches.addLast(updated)
+                    currentOnTextFieldValueChanged(updated)
+                }
+            }
+    }
+
     Box {
         LazyColumn(
             state = lazyListState,
@@ -136,21 +182,18 @@ fun OnlineSearch(
                 Header(
                     titleContent = {
                         BasicTextField(
-                            value = textFieldValue,
-                            onValueChange = onTextFieldValueChanged,
+                            state = textFieldState,
                             textStyle = typography.xxl.medium.align(TextAlign.End),
-                            singleLine = true,
-                            maxLines = 1,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    if (textFieldValue.text.isNotEmpty()) {
-                                        onSearch(textFieldValue.text)
-                                    }
+                            onKeyboardAction = {
+                                val queryText = textFieldState.text.toString()
+                                if (queryText.isNotEmpty()) {
+                                    onSearch(queryText)
                                 }
-                            ),
+                            },
                             cursorBrush = SolidColor(colorPalette.text),
-                            decorationBox = decorationBox,
+                            decorator = { innerTextField -> decorationBox(innerTextField) },
                             modifier = Modifier
                                 .focusRequester(focusRequester)
                         )

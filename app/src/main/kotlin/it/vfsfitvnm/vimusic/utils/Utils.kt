@@ -2,9 +2,9 @@ package it.vfsfitvnm.vimusic.utils
 
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.text.format.DateUtils
 import androidx.core.net.toUri
-import androidx.core.os.bundleOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import it.vfsfitvnm.innertube.Innertube
@@ -28,12 +28,12 @@ val Innertube.SongItem.asMediaItem: MediaItem
                     .setAlbumTitle(album?.name)
                     .setArtworkUri(thumbnail?.url?.toUri())
                     .setExtras(
-                        bundleOf(
-                            "albumId" to album?.endpoint?.browseId,
-                            "durationText" to durationText,
-                            "artistNames" to artistNames,
-                            "artistIds" to artistIds,
-                        )
+                        Bundle().apply {
+                            putString("albumId", album?.endpoint?.browseId)
+                            putString("durationText", durationText)
+                            putStringArrayList("artistNames", artistNames?.let { it as? ArrayList<String> ?: ArrayList(it) })
+                            putStringArrayList("artistIds", artistIds?.let { it as? ArrayList<String> ?: ArrayList(it) })
+                        }
                     )
                     .build()
             )
@@ -57,11 +57,11 @@ val Innertube.VideoItem.asMediaItem: MediaItem
                     .setArtist(authors?.joinToString("") { it.name ?: "" })
                     .setArtworkUri(thumbnail?.url?.toUri())
                     .setExtras(
-                        bundleOf(
-                            "durationText" to durationText,
-                            "artistNames" to artistNames,
-                            "artistIds" to artistIds,
-                        )
+                        Bundle().apply {
+                            putString("durationText", durationText)
+                            putStringArrayList("artistNames", artistNames?.let { it as? ArrayList<String> ?: ArrayList(it) })
+                            putStringArrayList("artistIds", artistIds?.let { it as? ArrayList<String> ?: ArrayList(it) })
+                        }
                     )
                     .build()
             )
@@ -76,9 +76,9 @@ val Song.asMediaItem: MediaItem
                 .setArtist(artistsText)
                 .setArtworkUri(thumbnailUrl?.toUri())
                 .setExtras(
-                    bundleOf(
-                        "durationText" to durationText
-                    )
+                    Bundle().apply {
+                        putString("durationText", durationText)
+                    }
                 )
                 .build()
         )

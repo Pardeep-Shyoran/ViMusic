@@ -644,18 +644,20 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun releaseLoudnessEnhancer() {
-        runCatching {
+        try {
             loudnessEnhancer?.enabled = false
             loudnessEnhancer?.release()
+        } catch (_: Throwable) {
         }
         loudnessEnhancer = null
         loudnessEnhancerSessionId = C.AUDIO_SESSION_ID_UNSET
     }
 
     private fun applyLoudnessGain(gainMb: Int) {
-        runCatching {
+        try {
             loudnessEnhancer?.setTargetGain(gainMb)
             loudnessEnhancer?.enabled = true
+        } catch (_: Throwable) {
         }
     }
 
@@ -851,7 +853,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                                         Intent.FLAG_ACTIVITY_NO_USER_ACTION
                                 )
                             }
-                            runCatching { context.startActivity(lockscreenIntent) }
+                            try {
+                                context.startActivity(lockscreenIntent)
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 }
@@ -870,7 +875,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     private fun unregisterScreenOffReceiver() {
         screenOffReceiver?.let { receiver ->
-            runCatching { unregisterReceiver(receiver) }
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Throwable) {
+            }
             screenOffReceiver = null
         }
     }

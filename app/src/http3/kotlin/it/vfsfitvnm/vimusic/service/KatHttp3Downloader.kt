@@ -34,38 +34,47 @@ import java.io.IOException
 import java.math.BigInteger
 import java.util.Locale
 
+@RequiresApi(Build.VERSION_CODES.O)
 class KatHttp3Downloader(
     private val fallback: Downloader,
     applicationContext: Context? = null,
     private val isHttp3Enabled: () -> Boolean = { BuildConfig.HTTP3_ENABLED },
 ) : Downloader() {
-    private val client = KatHttp3Client(
-        config = KatHttp3ClientConfig(
-            connectTimeoutMillis = 4_000,
-            handshakeTimeoutMillis = 4_000,
-            responseHeadersTimeoutMillis = 8_000,
-            readTimeoutMillis = 10_000,
-            callTimeoutMillis = 12_000,
-            queueTimeoutMillis = 500,
-            enable0Rtt = true,
-            qlogEnabled = false,
-            insecureCert = false,
-            interceptors = listOf(
-                PolicyRetryInterceptor(
-                    KatHttp3RetryPolicy(
-                        maxAttempts = 1,
-                        retryIdempotentMethods = true,
-                        initialBackoffMillis = 250,
-                        maxBackoffMillis = 1_000,
+    private val appContext = applicationContext?.applicationContext ?: applicationContext
+
+    private val client by lazy {
+        KatHttp3Client(
+            config = KatHttp3ClientConfig(
+                connectTimeoutMillis = 4_000,
+                handshakeTimeoutMillis = 4_000,
+                responseHeadersTimeoutMillis = 8_000,
+                readTimeoutMillis = 10_000,
+                callTimeoutMillis = 12_000,
+                queueTimeoutMillis = 500,
+                enable0Rtt = true,
+                qlogEnabled = false,
+                insecureCert = false,
+                interceptors = listOf(
+                    PolicyRetryInterceptor(
+                        KatHttp3RetryPolicy(
+                            maxAttempts = 1,
+                            retryIdempotentMethods = true,
+                            initialBackoffMillis = 250,
+                            maxBackoffMillis = 1_000,
+                        )
                     )
                 )
-            )
-        ),
-        applicationContext = applicationContext
-    )
+            ),
+            applicationContext = appContext
+        )
+    }
 
     override fun execute(request: Request): Response {
-        if (!isHttp3Enabled() || request.isVisitorIdRequest() || !Http3OriginPolicy.shouldAttemptHttp3(request.url())) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !isHttp3Enabled() ||
+            request.isVisitorIdRequest() ||
+            !Http3OriginPolicy.shouldAttemptHttp3(request.url())
+        ) {
             return executeStandard(request)
         }
 

@@ -3,8 +3,8 @@ package it.vfsfitvnm.vimusic.ui.components.themed
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ScrollState
@@ -112,7 +112,7 @@ fun BoxScope.FloatingActions(
     iconId: Int? = null,
     onClick: (() -> Unit)? = null
 ) {
-    val transition = updateTransition(transitionState, "")
+    val transition = rememberTransition(transitionState, "")
 
     val bottomPaddingValues = windowInsets.only(WindowInsetsSides.Bottom).asPaddingValues()
 

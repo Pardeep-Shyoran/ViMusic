@@ -16,6 +16,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -619,6 +620,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onRetainCustomNonConfigurationInstance() = persistMap
 
     override fun onUserLeaveHint() {
@@ -640,6 +642,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     override fun onDestroy() {
         removeOnPictureInPictureModeChangedListener(pipModeChangedListener)
         runCatching { unregisterReceiver(pipActionReceiver) }
+            .onFailure { Log.w("MainActivity", "Failed to unregister PiP action receiver", it) }
 
         if (!isChangingConfigurations) {
             persistMap.clear()
@@ -719,7 +722,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, false)
                 )
             )
-        }
+        }.onFailure { Log.w("MainActivity", "Failed to enter picture-in-picture mode", it) }
     }
 
     private fun updatePipParams() {
@@ -735,7 +738,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     autoPipOnLeave = autoPipOnLeave
                 )
             )
-        }
+        }.onFailure { Log.w("MainActivity", "Failed to update picture-in-picture params", it) }
     }
 
     private fun setSystemBarAppearance(isDark: Boolean) {
@@ -745,11 +748,13 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         }
 
         if (!isAtLeastAndroid6) {
+            @Suppress("DEPRECATION")
             window.statusBarColor =
                 (if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.2f)).toArgb()
         }
 
         if (!isAtLeastAndroid8) {
+            @Suppress("DEPRECATION")
             window.navigationBarColor =
                 (if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.2f)).toArgb()
         }

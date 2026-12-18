@@ -21,16 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -43,7 +41,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -75,12 +72,10 @@ fun TextFieldDialog(
     }
     val (colorPalette, typography) = LocalAppearance.current
 
-    var textFieldValue by rememberSaveable(initialTextInput, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(
-            TextFieldValue(
-                text = initialTextInput,
-                selection = TextRange(initialTextInput.length)
-            )
+    val textFieldState = rememberSaveable(initialTextInput, saver = TextFieldState.Saver) {
+        TextFieldState(
+            initialText = initialTextInput,
+            initialSelection = TextRange(initialTextInput.length)
         )
     }
 
@@ -89,29 +84,32 @@ fun TextFieldDialog(
         modifier = modifier
     ) {
         BasicTextField(
-            value = textFieldValue,
-            onValueChange = { textFieldValue = it },
+            state = textFieldState,
             textStyle = typography.xs.semiBold.center,
-            singleLine = singleLine,
-            maxLines = maxLines,
+            lineLimits = if (singleLine) {
+                TextFieldLineLimits.SingleLine
+            } else {
+                TextFieldLineLimits.MultiLine(maxHeightInLines = maxLines)
+            },
             keyboardOptions = KeyboardOptions(imeAction = if (singleLine) ImeAction.Done else ImeAction.None),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    if (isTextInputValid(textFieldValue.text)) {
+            onKeyboardAction = {
+                if (singleLine) {
+                    val currentText = textFieldState.text.toString()
+                    if (isTextInputValid(currentText)) {
                         onDismiss()
-                        onDone(textFieldValue.text)
+                        onDone(currentText)
                     }
                 }
-            ),
+            },
             cursorBrush = SolidColor(colorPalette.text),
-            decorationBox = { innerTextField ->
+            decorator = { innerTextField ->
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = textFieldValue.text.isEmpty(),
+                        visible = textFieldState.text.isEmpty(),
                         enter = fadeIn(tween(100)),
                         exit = fadeOut(tween(100)),
                     ) {
@@ -146,9 +144,10 @@ fun TextFieldDialog(
                 primary = true,
                 text = doneText,
                 onClick = {
-                    if (isTextInputValid(textFieldValue.text)) {
+                    val currentText = textFieldState.text.toString()
+                    if (isTextInputValid(currentText)) {
                         onDismiss()
-                        onDone(textFieldValue.text)
+                        onDone(currentText)
                     }
                 }
             )

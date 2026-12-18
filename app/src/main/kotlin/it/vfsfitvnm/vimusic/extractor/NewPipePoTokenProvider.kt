@@ -79,7 +79,11 @@ object NewPipePoTokenProvider : PoTokenProvider {
 
     fun clearCachedGenerator() {
         synchronized(generatorLock) {
-            runCatching { generator?.close() }
+            try {
+                generator?.close()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Failed to close cached poToken generator", error)
+            }
             generator = null
             clientTokens = null
             retryAfterMs = 0L
@@ -96,7 +100,11 @@ object NewPipePoTokenProvider : PoTokenProvider {
 
         synchronized(generatorLock) {
             if (forceRecreate || generator == null || generator?.isExpired() == true) {
-                runCatching { generator?.close() }
+                try {
+                    generator?.close()
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Failed to close expired poToken generator", error)
+                }
                 generator = WebViewPoTokenGenerator.create(context, client)
                 clientTokens = null
             }
@@ -191,7 +199,7 @@ private class WebViewPoTokenGenerator private constructor(
 
     @JavascriptInterface
     fun downloadAndRunBotguard() {
-        runCatching {
+        try {
             val responseBody = botguardPost(
                 "https://www.youtube.com/api/jnn/v1/Create",
                 "[ \"$REQUEST_KEY\" ]"
@@ -213,12 +221,14 @@ private class WebViewPoTokenGenerator private constructor(
                     null
                 )
             }
-        }.onFailure(::failInitialization)
+        } catch (error: Throwable) {
+            failInitialization(error)
+        }
     }
 
     @JavascriptInterface
     fun onRunBotguardResult(botguardResponse: String) {
-        runCatching {
+        try {
             val responseBody = botguardPost(
                 "https://www.youtube.com/api/jnn/v1/GenerateIT",
                 "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]"
@@ -230,7 +240,9 @@ private class WebViewPoTokenGenerator private constructor(
                     initLatch.countDown()
                 }
             }
-        }.onFailure(::failInitialization)
+        } catch (error: Throwable) {
+            failInitialization(error)
+        }
     }
 
     @JavascriptInterface
@@ -348,12 +360,20 @@ private class WebViewPoTokenGenerator private constructor(
             }
 
             if (!generator.initLatch.await(INIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                runCatching { generator.close() }
+                try {
+                    generator.close()
+                } catch (closeError: Throwable) {
+                    Log.w("NewPipePoTokenProvider", "Failed to close timed-out poToken WebView", closeError)
+                }
                 throw PoTokenException("Timed out while initializing poToken WebView")
             }
 
             generator.initError.get()?.let {
-                runCatching { generator.close() }
+                try {
+                    generator.close()
+                } catch (closeError: Throwable) {
+                    Log.w("NewPipePoTokenProvider", "Failed to close failed poToken WebView", closeError)
+                }
                 throw it
             }
 
@@ -367,7 +387,11 @@ private class WebViewPoTokenGenerator private constructor(
                 val latch = CountDownLatch(1)
                 val error = AtomicReference<Throwable?>()
                 Handler(Looper.getMainLooper()).post {
-                    runCatching(block).onFailure(error::set)
+                    try {
+                        block()
+                    } catch (t: Throwable) {
+                        error.set(t)
+                    }
                     latch.countDown()
                 }
                 if (!latch.await(MAIN_THREAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
