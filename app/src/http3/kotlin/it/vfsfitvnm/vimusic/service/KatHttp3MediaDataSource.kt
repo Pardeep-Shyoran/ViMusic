@@ -205,6 +205,7 @@ class KatHttp3MediaDataSource(
             return openFallback(dataSpec, failure)
         } catch (error: Throwable) {
             stopStreaming()
+            if (error is HttpDataSource.InvalidResponseCodeException) throw error
             val ioError = error as? IOException ?: IOException("Unable to open HTTP/3 media stream", error)
             throw HttpDataSource.HttpDataSourceException.createForIOException(
                 ioError,
@@ -309,6 +310,9 @@ class KatHttp3MediaDataSource(
                 Log.w(TAG, "Failed to close fallback source", closeError)
             }
             fallbackFailure.addSuppressed(failure)
+            if (fallbackFailure is HttpDataSource.InvalidResponseCodeException) {
+                throw fallbackFailure
+            }
             val ioError = fallbackFailure as? IOException
                 ?: IOException("Unable to resume HTTP media stream", fallbackFailure)
             throw HttpDataSource.HttpDataSourceException.createForIOException(
@@ -360,7 +364,12 @@ class KatHttp3MediaDataSource(
 
     private fun openFallback(dataSpec: DataSpec, error: IOException?): Long {
         if (error != null) {
-            Log.i(TAG, "HTTP/3 media unavailable; using standard HTTP fallback: ${dataSpec.uri}")
+            val detail = if (BuildConfig.DEBUG) {
+                "${dataSpec.uri}"
+            } else {
+                "host=${dataSpec.uri.host} error=${error::class.java.simpleName}"
+            }
+            Log.i(TAG, "HTTP/3 media unavailable; using standard HTTP fallback: $detail")
         }
         stopStreaming()
         val source = fallbackFactory.createDataSource().also { fallbackSource ->
@@ -501,7 +510,7 @@ class KatHttp3MediaDataSource(
         }
     }
 
-    private class StreamState {
+    internal class StreamState {
         private val headers = CompletableDeferred<Headers>()
         private val firstBody = CompletableDeferred<Unit>()
         private val items = Channel<StreamItem>(capacity = 1)
@@ -565,11 +574,14 @@ class KatHttp3MediaDataSource(
         fun close() {
             isClosed = true
             isTerminal = true
+            val closedError = IOException("HTTP/3 stream closed")
+            headers.completeExceptionally(closedError)
+            firstBody.completeExceptionally(closedError)
             items.close()
         }
     }
 
-    private data class Headers(val status: Int, val headers: List<KatHttp3Header>)
+    internal data class Headers(val status: Int, val headers: List<KatHttp3Header>)
 
     private class H3Attempt(
         val state: StreamState,
@@ -642,6 +654,9 @@ internal object KatHttp3PlaybackClient {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(2, TimeUnit.HOURS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(YoutubeRedirectValidationInterceptor())
         .dns(resolver::lookup)
         .build()
 
@@ -723,7 +738,9 @@ internal object KatHttp3PlaybackClient {
     )
 }
 
-internal class AddressFamilyFallbackDnsResolver : DnsResolver {
+internal class AddressFamilyFallbackDnsResolver(
+    private val addressLookup: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) },
+) : DnsResolver {
     enum class AddressFamily { Ipv4, Ipv6 }
 
     private data class HostState(
@@ -734,38 +751,25 @@ internal class AddressFamilyFallbackDnsResolver : DnsResolver {
     private val states = mutableMapOf<String, HostState>()
 
     override fun resolve(host: String, port: Int): List<ResolvedAddress> {
-        val platformAddresses = InetAddress.getAllByName(host).toList()
+        val platformAddresses = addressLookup(host).toList()
         return synchronized(states) {
-            val currentAddresses = platformAddresses.byFamily()
-            val state = states[host]?.also { cached ->
-                currentAddresses.forEach { (family, addresses) ->
-                    if (addresses.isNotEmpty()) cached.addresses[family] = addresses
-                }
-            } ?: HostState(
-                preferredFamily = platformAddresses.firstNotNullOfOrNull { it.addressFamily() }
-                    ?: return@synchronized emptyList(),
-                addresses = currentAddresses.toMutableMap()
-            ).also { states[host] = it }
-
-            state.addresses[state.preferredFamily].orEmpty().map { ip ->
+            val state = updateHostStateLocked(host, platformAddresses) ?: return@synchronized emptyList()
+            val preferred = state.addresses[state.preferredFamily].orEmpty()
+            val fallback = if (preferred.isEmpty()) {
+                state.addresses[state.preferredFamily.opposite()].orEmpty()
+            } else {
+                emptyList()
+            }
+            (preferred + fallback).map { ip ->
                 ResolvedAddress(ip, port)
             }
         }
     }
 
     fun switchFamily(host: String, failedFamily: AddressFamily?): Boolean {
-        val platformAddresses = InetAddress.getAllByName(host).toList()
+        val platformAddresses = addressLookup(host).toList()
         return synchronized(states) {
-            val currentAddresses = platformAddresses.byFamily()
-            val state = states[host]?.also { cached ->
-                currentAddresses.forEach { (family, addresses) ->
-                    if (addresses.isNotEmpty()) cached.addresses[family] = addresses
-                }
-            } ?: HostState(
-                preferredFamily = platformAddresses.firstNotNullOfOrNull { it.addressFamily() }
-                    ?: return@synchronized false,
-                addresses = currentAddresses.toMutableMap()
-            ).also { states[host] = it }
+            val state = updateHostStateLocked(host, platformAddresses) ?: return@synchronized false
             val oppositeFamily = (failedFamily ?: state.preferredFamily).opposite()
             if (state.addresses[oppositeFamily].isNullOrEmpty()) {
                 return@synchronized false
@@ -776,9 +780,31 @@ internal class AddressFamilyFallbackDnsResolver : DnsResolver {
     }
 
     fun lookup(host: String): List<InetAddress> {
-        val addresses = resolve(host, HTTPS_PORT).map { InetAddress.getByName(it.ip) }
-        if (addresses.isEmpty()) throw UnknownHostException("No addresses for $host")
-        return addresses
+        val platformAddresses = addressLookup(host).toList()
+        val preferredFamily = synchronized(states) {
+            updateHostStateLocked(host, platformAddresses)?.preferredFamily
+        }
+        val ordered = if (preferredFamily != null) {
+            val (preferred, other) = platformAddresses.partition { it.addressFamily() == preferredFamily }
+            preferred + other
+        } else {
+            platformAddresses
+        }
+        if (ordered.isEmpty()) throw UnknownHostException("No addresses for $host")
+        return ordered
+    }
+
+    private fun updateHostStateLocked(host: String, platformAddresses: List<InetAddress>): HostState? {
+        val currentAddresses = platformAddresses.byFamily()
+        return states[host]?.also { cached ->
+            currentAddresses.forEach { (family, addresses) ->
+                if (addresses.isNotEmpty()) cached.addresses[family] = addresses
+            }
+        } ?: HostState(
+            preferredFamily = platformAddresses.firstNotNullOfOrNull { it.addressFamily() }
+                ?: return null,
+            addresses = currentAddresses.toMutableMap()
+        ).also { states[host] = it }
     }
 
     private fun List<InetAddress>.byFamily(): Map<AddressFamily, List<String>> =

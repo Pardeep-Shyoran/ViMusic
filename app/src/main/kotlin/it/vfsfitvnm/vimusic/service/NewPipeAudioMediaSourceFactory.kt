@@ -95,7 +95,8 @@ class NewPipeAudioMediaSourceFactory(
             if (existing != null && existing.isFresh()) return
         }
         val result = NewPipeExtractorClient.preloadAudioStream(normalizedId) ?: return
-        if (result.streamInfo.id != normalizedId) return
+        val canonicalId = extractYouTubeVideoId(result.streamInfo.id) ?: result.streamInfo.id
+        if (canonicalId != normalizedId) return
         synchronized(preloadedResultsLock) {
             preloadedResults[normalizedId] = PreloadedAudioResult(
                 result = result,

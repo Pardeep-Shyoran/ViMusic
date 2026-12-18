@@ -1,9 +1,19 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package it.vfsfitvnm.vimusic.service
 
 import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.extractor.NewPipeDownloader
 import it.vfsfitvnm.vimusic.extractor.NewPipeExtractorClient
 import it.vfsfitvnm.vimusic.extractor.extractYouTubeVideoId
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,10 +28,17 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 class PlaybackLogicTest {
 
@@ -67,8 +84,155 @@ class PlaybackLogicTest {
             validateYoutubeStreamingUrl("https://user:pass@rr1.googlevideo.com/videoplayback")
         }
         assertThrowsIOException {
+            validateYoutubeStreamingUrl("https://@googlevideo.com/videoplayback")
+        }
+        assertThrowsIOException {
+            validateYoutubeStreamingUrl("https://rr1.googlevideo.com:443@evil.example/videoplayback")
+        }
+        assertThrowsIOException {
             validateYoutubeStreamingUrl("file:///etc/passwd")
         }
+        assertEquals(
+            "https://rr1.googlevideo.com/videoplayback?q=caf%C3%A9",
+            validateYoutubeStreamingUrl("https://rr1.googlevideo.com/videoplayback?q=café")
+        )
+    }
+
+    @Test
+    fun `YoutubeRedirectValidationInterceptor enforces allowlist, hop limit, and header stripping`() {
+        val seenHosts = mutableListOf<String>()
+        val seenHeaders = mutableListOf<Pair<String?, String?>>()
+        val allowedClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(YoutubeRedirectValidationInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts += req.url.host
+                seenHeaders += req.header("Origin") to req.header("Authorization")
+                if (req.url.host == "rr1.googlevideo.com") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header("Location", "https://rr2.googlevideo.com/videoplayback?itag=251")
+                        .body("".toResponseBody(null))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("ok".toResponseBody(null))
+                        .build()
+                }
+            }
+            .build()
+
+        val initialRequest = Request.Builder()
+            .url("https://rr1.googlevideo.com/videoplayback?itag=251")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com")
+            .header("Authorization", "Bearer secret")
+            .build()
+
+        allowedClient.newCall(initialRequest).execute().use { response ->
+            assertEquals(200, response.code)
+        }
+        assertEquals(listOf("rr1.googlevideo.com", "rr2.googlevideo.com"), seenHosts)
+        assertEquals("https://www.youtube.com" to "Bearer secret", seenHeaders[0])
+        assertEquals("https://www.youtube.com" to null, seenHeaders[1])
+
+        val blockedTargetReached = AtomicBoolean(false)
+        val blockedClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(YoutubeRedirectValidationInterceptor())
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.host != "rr1.googlevideo.com") {
+                    blockedTargetReached.set(true)
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .header("Location", "https://evil.example/steal")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        assertThrowsIOException {
+            blockedClient.newCall(
+                Request.Builder().url("https://rr1.googlevideo.com/videoplayback").build()
+            ).execute()
+        }
+        assertFalse(blockedTargetReached.get())
+
+        val tooManyRedirectsClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(YoutubeRedirectValidationInterceptor(maxRedirects = 5))
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .header("Location", "https://rr1.googlevideo.com/videoplayback?hop=next")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        assertThrowsIOException {
+            tooManyRedirectsClient.newCall(
+                Request.Builder().url("https://rr1.googlevideo.com/videoplayback").build()
+            ).execute()
+        }
+
+        val strippedOrigins = mutableListOf<Pair<String?, String?>>()
+        val stripAwayClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(YoutubeRedirectValidationInterceptor(urlValidator = { it }))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                strippedOrigins += req.header("Origin") to req.header("Referer")
+                if (req.url.host == "rr1.googlevideo.com") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header("Location", "https://cdn.example.com/audio")
+                        .body("".toResponseBody(null))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("ok".toResponseBody(null))
+                        .build()
+                }
+            }
+            .build()
+
+        stripAwayClient.newCall(
+            Request.Builder()
+                .url("https://rr1.googlevideo.com/videoplayback")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com")
+                .build()
+        ).execute().use { assertEquals(200, it.code) }
+        assertEquals("https://www.youtube.com" to "https://www.youtube.com", strippedOrigins[0])
+        assertEquals(null to null, strippedOrigins[1])
     }
 
     @Test
@@ -187,6 +351,106 @@ class PlaybackLogicTest {
                 errorCode = PlaybackException.ERROR_CODE_REMOTE_ERROR
             )
         )
+        assertFalse(
+            isRecoverablePlaybackFailure(
+                error = LoginRequiredException("restricted"),
+                errorCode = PlaybackException.ERROR_CODE_REMOTE_ERROR
+            )
+        )
+        assertFalse(
+            isRecoverablePlaybackFailure(
+                error = VideoIdMismatchException("mismatch"),
+                errorCode = PlaybackException.ERROR_CODE_REMOTE_ERROR
+            )
+        )
+
+        val spec = DataSpec.Builder().setUri("https://rr1.googlevideo.com/videoplayback").build()
+        assertTrue(
+            isRecoverablePlaybackFailure(
+                error = HttpDataSource.InvalidResponseCodeException(403, null, null, emptyMap(), spec, ByteArray(0)),
+                errorCode = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+        )
+        assertFalse(
+            isRecoverablePlaybackFailure(
+                error = HttpDataSource.InvalidResponseCodeException(404, null, null, emptyMap(), spec, ByteArray(0)),
+                errorCode = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            )
+        )
+    }
+
+    @Test
+    fun `http3 StreamState, transport failure predicates, and DNS fallback work when HTTP3 is enabled`() {
+        if (!BuildConfig.HTTP3_ENABLED) return
+
+        val downloaderKt = Class.forName("it.vfsfitvnm.vimusic.service.KatHttp3DownloaderKt")
+        val isTransportFailure = downloaderKt.getMethod("isHttp3TransportFailure", Throwable::class.java)
+        fun checkTransportFailure(error: Throwable): Boolean = isTransportFailure.invoke(null, error) as Boolean
+
+        assertTrue(checkTransportFailure(ConnectException("ECONNREFUSED")))
+        assertTrue(checkTransportFailure(NoRouteToHostException("EHOSTUNREACH")))
+        assertTrue(checkTransportFailure(SocketException("Connection reset")))
+        assertTrue(checkTransportFailure(IOException("ECONNREFUSED")))
+        assertTrue(checkTransportFailure(IOException("EHOSTUNREACH")))
+        assertTrue(checkTransportFailure(IOException("ECONNRESET")))
+
+        val nativeEx = Class.forName("dev.kathttp3.KatHttp3Exception\$Native")
+            .getConstructor(Int::class.javaPrimitiveType)
+        assertTrue(checkTransportFailure(nativeEx.newInstance(111) as Throwable))
+        assertTrue(checkTransportFailure(nativeEx.newInstance(113) as Throwable))
+        assertTrue(checkTransportFailure(nativeEx.newInstance(104) as Throwable))
+
+        val closedEx = Class.forName("dev.kathttp3.KatHttp3Exception\$Closed")
+            .getConstructor()
+            .newInstance() as Throwable
+        assertTrue(checkTransportFailure(closedEx))
+
+        val networkLostEx = Class.forName("dev.kathttp3.KatHttp3Exception\$NetworkLost")
+            .getConstructor()
+            .newInstance() as Throwable
+        assertTrue(checkTransportFailure(networkLostEx))
+
+        val cancelledEx = Class.forName("dev.kathttp3.KatHttp3Exception\$Cancelled")
+            .getConstructor()
+            .newInstance() as Throwable
+        assertFalse(checkTransportFailure(cancelledEx))
+
+        val certEx = Class.forName("dev.kathttp3.CertificateVerificationException")
+            .getConstructor(String::class.java)
+            .newInstance("untrusted") as Throwable
+        assertFalse(checkTransportFailure(certEx))
+        assertFalse(checkTransportFailure(IOException("HTTP/3 returned 403")))
+
+        val streamStateClass = Class.forName("it.vfsfitvnm.vimusic.service.KatHttp3MediaDataSource\$StreamState")
+        val state = streamStateClass.getDeclaredConstructor().newInstance()
+        val awaitHeaders = streamStateClass.getMethod("awaitHeaders", Long::class.javaPrimitiveType)
+        val awaitFirstBody = streamStateClass.getMethod("awaitFirstBody", Long::class.javaPrimitiveType)
+        val close = streamStateClass.getMethod("close")
+
+        val doneLatch = CountDownLatch(1)
+        var headersResult: Any? = "unset"
+        thread {
+            headersResult = awaitHeaders.invoke(state, 5_000L)
+            doneLatch.countDown()
+        }
+        Thread.sleep(50L)
+        close.invoke(state)
+        assertTrue(doneLatch.await(1, TimeUnit.SECONDS))
+        assertNull(headersResult)
+        assertFalse(awaitFirstBody.invoke(state, 5_000L) as Boolean)
+
+        val resolverClass = Class.forName("it.vfsfitvnm.vimusic.service.AddressFamilyFallbackDnsResolver")
+        val v4 = InetAddress.getByAddress("example.com", byteArrayOf(1, 2, 3, 4))
+        val v6 = InetAddress.getByAddress(
+            "example.com",
+            byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+        )
+        val lookupFn: (String) -> Array<InetAddress> = { arrayOf(v6, v4) }
+        val resolver = resolverClass.getDeclaredConstructor(Function1::class.java).newInstance(lookupFn)
+        val lookupMethod = resolverClass.getMethod("lookup", String::class.java)
+        @Suppress("UNCHECKED_CAST")
+        val resolved = lookupMethod.invoke(resolver, "example.com") as List<InetAddress>
+        assertEquals(listOf(v6, v4), resolved)
     }
 
     @Test

@@ -17,6 +17,9 @@ object PlatformTransportFactory : TransportFactory {
             .connectTimeout(16, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.HOURS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(YoutubeRedirectValidationInterceptor())
             .build()
     }
 

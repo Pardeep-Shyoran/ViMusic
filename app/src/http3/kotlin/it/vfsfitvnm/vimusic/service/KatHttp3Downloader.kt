@@ -30,8 +30,14 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import java.io.EOFException
 import java.io.IOException
 import java.math.BigInteger
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 
 @RequiresApi(Build.VERSION_CODES.O)
@@ -51,7 +57,7 @@ class KatHttp3Downloader(
                 readTimeoutMillis = 10_000,
                 callTimeoutMillis = 12_000,
                 queueTimeoutMillis = 500,
-                enable0Rtt = true,
+                enable0Rtt = false,
                 qlogEnabled = false,
                 insecureCert = false,
                 interceptors = listOf(
@@ -79,7 +85,9 @@ class KatHttp3Downloader(
         }
 
         return try {
-            Log.d(TAG, "HTTP/3 request ${request.httpMethod()} ${request.url()}")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "HTTP/3 request ${request.httpMethod()} ${request.url()}")
+            }
             val headers = requestHeaders(request)
             val katRequest = KatHttp3Request(
                 method = request.httpMethod(),
@@ -98,7 +106,12 @@ class KatHttp3Downloader(
             }
             val decoded = rawResponse.decodeContent()
             if (decoded.status !in 200..299) {
-                Log.w(TAG, "HTTP/3 ${decoded.status} ${request.url()}")
+                val target = if (BuildConfig.DEBUG) {
+                    request.url()
+                } else {
+                    "host=${runCatching { Uri.parse(request.url()).host }.getOrNull()}"
+                }
+                Log.w(TAG, "HTTP/3 ${decoded.status} $target")
             }
             decoded.toNewPipeResponse(request.url())
         } catch (error: ReCaptchaException) {
@@ -106,7 +119,12 @@ class KatHttp3Downloader(
         } catch (error: Exception) {
             if (!error.isHttp3TransportFailure()) throw error
             Http3OriginPolicy.recordHttp3Failure(request.url(), error)
-            Log.i(TAG, "HTTP/3 unavailable; falling back to standard downloader: ${request.url()}")
+            val detail = if (BuildConfig.DEBUG) {
+                request.url()
+            } else {
+                "host=${runCatching { Uri.parse(request.url()).host }.getOrNull()} error=${error::class.java.simpleName}"
+            }
+            Log.i(TAG, "HTTP/3 unavailable; falling back to standard downloader: $detail")
             executeStandard(request)
         }
     }
@@ -183,12 +201,35 @@ internal fun Throwable.isHttp3TransportFailure(): Boolean =
         .any { error ->
             error is TimeoutCancellationException ||
                 error is IncompleteHttp3ResponseException ||
+                error is ConnectException ||
+                error is NoRouteToHostException ||
+                error is SocketException ||
+                error is SocketTimeoutException ||
+                error is UnknownHostException ||
+                error is EOFException ||
                 error is KatHttp3Exception.RequestQueueTimeout ||
+                error is KatHttp3Exception.RequestQueueFull ||
                 error is KatHttp3Exception.Dns ||
                 error is KatHttp3Exception.Timeout ||
+                error is KatHttp3Exception.NetworkLost ||
+                error is KatHttp3Exception.ConnectionWorkerLimit ||
+                error is KatHttp3Exception.ConsumerStallTimeout ||
+                error is KatHttp3Exception.Closed ||
+                error is KatHttp3Exception.Native ||
                 error is QuicTransportException ||
-                error is TlsHandshakeException
+                error is TlsHandshakeException ||
+                error.hasTransportFailureMessage()
         }
+
+private fun Throwable.hasTransportFailureMessage(): Boolean {
+    val msg = message ?: return false
+    return msg.contains("ECONNREFUSED", ignoreCase = true) ||
+        msg.contains("EHOSTUNREACH", ignoreCase = true) ||
+        msg.contains("ECONNRESET", ignoreCase = true) ||
+        msg.contains("Connection refused", ignoreCase = true) ||
+        msg.contains("No route to host", ignoreCase = true) ||
+        msg.contains("Connection reset", ignoreCase = true)
+}
 
 internal fun Throwable.hasTlsHandshakeFailure(): Boolean =
     generateSequence(this) { it.cause }.any { it is TlsHandshakeException }

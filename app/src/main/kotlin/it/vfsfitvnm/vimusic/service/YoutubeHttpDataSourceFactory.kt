@@ -10,7 +10,11 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.extractor.NewPipeDownloader
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
+import okhttp3.Response
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.IOException
 import java.net.URI
@@ -28,14 +32,14 @@ internal fun validateYoutubeStreamingUrl(url: String): String {
     if (!parsed.scheme.equals("https", ignoreCase = true)) {
         throw IOException("Streaming URL must use HTTPS (got ${parsed.scheme})")
     }
-    if (!parsed.userInfo.isNullOrEmpty()) {
+    if (parsed.rawUserInfo != null || !parsed.userInfo.isNullOrEmpty()) {
         throw IOException("Streaming URL must not contain userinfo")
     }
     val host = parsed.host?.lowercase(Locale.ROOT)?.trimEnd('.')
     if (!isAllowedYoutubeStreamingHost(host)) {
         throw IOException("Disallowed streaming host: $host")
     }
-    return url
+    return parsed.toASCIIString()
 }
 
 internal fun isAllowedYoutubeStreamingHost(host: String?): Boolean {
@@ -87,6 +91,75 @@ internal fun buildYoutubeRequestHeaders(
 }
 
 private const val YOUTUBE_BASE_URL = "https://www.youtube.com"
+internal const val MAX_PLAYBACK_REDIRECTS = 5
+
+internal class YoutubeRedirectValidationInterceptor(
+    private val maxRedirects: Int = MAX_PLAYBACK_REDIRECTS,
+    private val urlValidator: (String) -> String = ::validateYoutubeStreamingUrl,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        var request = chain.request()
+        urlValidator(request.url.toString())
+        var response = chain.proceed(request)
+        var redirects = 0
+        while (response.isRedirect) {
+            if (redirects >= maxRedirects) {
+                response.close()
+                throw IOException("Too many redirects ($maxRedirects)")
+            }
+            val location = response.header("Location") ?: return response
+            val resolvedUrl = request.url.resolve(location)?.toString() ?: run {
+                response.close()
+                throw IOException("Invalid redirect Location")
+            }
+            val validatedUrl = try {
+                urlValidator(resolvedUrl)
+            } catch (error: IOException) {
+                response.close()
+                throw error
+            }
+            val targetUrl = validatedUrl.toHttpUrlOrNull() ?: run {
+                response.close()
+                throw IOException("Malformed redirect URL")
+            }
+            val nextRequestBuilder = request.newBuilder().url(targetUrl)
+            val redirectMethod = redirectMethodForStatus(request.method, response.code)
+            if (redirectMethod != request.method) {
+                nextRequestBuilder.method(redirectMethod, null)
+                nextRequestBuilder.removeHeader("Transfer-Encoding")
+                nextRequestBuilder.removeHeader("Content-Length")
+                nextRequestBuilder.removeHeader("Content-Type")
+            }
+            if (!request.url.host.equals(targetUrl.host, ignoreCase = true) ||
+                request.url.port != targetUrl.port
+            ) {
+                nextRequestBuilder.removeHeader("Authorization")
+                nextRequestBuilder.removeHeader("Cookie")
+            }
+            if (!isAllowedYoutubeStreamingHost(targetUrl.host)) {
+                nextRequestBuilder.removeHeader("Origin")
+                nextRequestBuilder.removeHeader("Referer")
+            }
+            response.close()
+            request = nextRequestBuilder.build()
+            response = chain.proceed(request)
+            redirects++
+        }
+        return response
+    }
+
+    private fun redirectMethodForStatus(method: String, statusCode: Int): String = when (statusCode) {
+        HTTP_TEMP_REDIRECT, HTTP_PERM_REDIRECT -> method
+        HTTP_SEE_OTHER -> if (method == "GET" || method == "HEAD") method else "GET"
+        else -> if (method == "POST") "GET" else method
+    }
+
+    private companion object {
+        const val HTTP_SEE_OTHER = 303
+        const val HTTP_TEMP_REDIRECT = 307
+        const val HTTP_PERM_REDIRECT = 308
+    }
+}
 
 class YoutubeHttpDataSourceFactory(
     private val rnParameterEnabled: Boolean = true,
@@ -111,11 +184,15 @@ class YoutubeHttpDataSourceFactory(
                 val response = error as? InvalidResponseCodeException
                     ?: error.cause as? InvalidResponseCodeException
                 if (response != null) {
+                    val target = if (BuildConfig.DEBUG) {
+                        "uri=${youtubeDataSpec.uri}"
+                    } else {
+                        "host=${youtubeDataSpec.uri.host}"
+                    }
                     Log.w(
                         TAG,
                         "YouTube stream request failed status=${response.responseCode} " +
-                            "method=${youtubeDataSpec.httpMethodName} " +
-                            "uri=${youtubeDataSpec.uri}"
+                            "method=${youtubeDataSpec.httpMethodName} $target"
                     )
                 }
             }.getOrThrow()
