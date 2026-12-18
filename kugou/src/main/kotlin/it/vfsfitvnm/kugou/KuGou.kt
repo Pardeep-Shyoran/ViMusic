@@ -4,7 +4,9 @@ import it.vfsfitvnm.kugou.models.DownloadLyricsResponse
 import it.vfsfitvnm.kugou.models.SearchLyricsResponse
 import it.vfsfitvnm.kugou.models.SearchSongResponse
 import java.io.IOException
+import java.net.ProtocolException
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
@@ -14,11 +16,12 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -35,6 +38,9 @@ object KuGou {
     private const val MAX_RETRY_DELAY_MS = 10_000L
     private const val JITTER_MAX_MS = 250
     private val RETRYABLE_STATUS_CODES = setOf(429, 500, 502, 503, 504)
+    private val REDIRECT_STATUS_CODES = setOf(300, 301, 302, 303, 307, 308)
+    private const val MAX_REDIRECTS = 10
+    private val ALLOWED_REDIRECT_HOST_SUFFIXES = setOf("kugou.com")
 
     private val random = SecureRandom()
 
@@ -48,13 +54,86 @@ object KuGou {
     internal val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .addInterceptor(BrotliInterceptor)
+            .addInterceptor(RedirectAllowlistInterceptor)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+    }
+
+    internal fun isAllowedRedirectUrl(url: HttpUrl): Boolean {
+        if (!url.isHttps) return false
+        val normalizedHost = url.host.lowercase(Locale.ROOT).trimEnd('.')
+        return ALLOWED_REDIRECT_HOST_SUFFIXES.any { suffix ->
+            normalizedHost == suffix || normalizedHost.endsWith(".$suffix")
+        }
+    }
+
+    private object RedirectAllowlistInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            var currentRequest = chain.request()
+            var redirectCount = 0
+
+            while (true) {
+                val response = chain.proceed(currentRequest)
+                if (response.code !in REDIRECT_STATUS_CODES) {
+                    return response
+                }
+
+                val location = response.header("Location")?.takeIf { it.isNotBlank() }
+                    ?: return response
+
+                val targetUrl = currentRequest.url.resolve(location)
+                if (targetUrl == null || !isAllowedRedirectUrl(targetUrl)) {
+                    response.close()
+                    throw IOException(
+                        "Blocked redirect to untrusted URL: ${targetUrl?.let { "${it.scheme}://${it.host}" } ?: location}"
+                    )
+                }
+
+                redirectCount++
+                if (redirectCount > MAX_REDIRECTS) {
+                    response.close()
+                    throw ProtocolException("Too many follow-up requests: $redirectCount")
+                }
+
+                val nextRequest = buildRedirectRequest(currentRequest, response.code, targetUrl)
+                response.close()
+                currentRequest = nextRequest
+            }
+        }
+
+        private fun buildRedirectRequest(
+            currentRequest: Request,
+            statusCode: Int,
+            targetUrl: HttpUrl,
+        ): Request {
+            val builder = currentRequest.newBuilder().url(targetUrl)
+
+            if (statusCode != 307 && statusCode != 308) {
+                val method = currentRequest.method
+                if (method != "GET" && method != "HEAD") {
+                    builder.method("GET", null)
+                    builder.removeHeader("Transfer-Encoding")
+                    builder.removeHeader("Content-Length")
+                    builder.removeHeader("Content-Type")
+                }
+            }
+
+            if (targetUrl.host != currentRequest.url.host ||
+                targetUrl.port != currentRequest.url.port ||
+                targetUrl.scheme != currentRequest.url.scheme
+            ) {
+                builder.removeHeader("Authorization")
+                builder.removeHeader("Cookie")
+                builder.removeHeader("Proxy-Authorization")
+            }
+
+            return builder.build()
+        }
     }
 
     internal class HttpException(
@@ -69,23 +148,48 @@ object KuGou {
         val bodyText: String,
     )
 
-    suspend fun lyrics(artist: String, title: String, duration: Long): Result<Lyrics?>? {
+    suspend fun lyrics(artist: String, title: String, duration: Long): Result<Lyrics?>? =
+        lyrics(
+            artist = artist,
+            title = title,
+            duration = duration,
+            searchSongFn = ::searchSong,
+            searchLyricsByHashFn = ::searchLyricsByHash,
+            searchLyricsByKeywordFn = ::searchLyricsByKeyword,
+            downloadLyricsFn = ::downloadLyrics,
+        )
+
+    internal suspend fun lyrics(
+        artist: String,
+        title: String,
+        duration: Long,
+        searchSongFn: suspend (String) -> List<SearchSongResponse.Data.Info>,
+        searchLyricsByHashFn: suspend (String) -> List<SearchLyricsResponse.Candidate>,
+        searchLyricsByKeywordFn: suspend (String) -> List<SearchLyricsResponse.Candidate>,
+        downloadLyricsFn: suspend (Long, String) -> Lyrics?,
+    ): Result<Lyrics?>? {
         return runCatching {
             val keyword = keyword(artist, title)
-            val infoByKeyword = searchSong(keyword)
+            val infoByKeyword = searchSongFn(keyword)
 
             if (infoByKeyword.isNotEmpty()) {
+                val attemptedHashes = HashSet<String>()
                 var tolerance = 0
 
                 while (tolerance <= 5) {
                     for (info in infoByKeyword) {
                         val songDuration = info.duration ?: continue
                         val hash = info.hash?.takeIf { it.isNotBlank() } ?: continue
-                        if (songDuration >= duration - tolerance && songDuration <= duration + tolerance) {
-                            searchLyricsByHash(hash).firstOrNull()?.let { candidate ->
+                        if (songDuration in (duration - tolerance)..(duration + tolerance) &&
+                            attemptedHashes.add(hash)
+                        ) {
+                            searchLyricsByHashFn(hash).firstOrNull()?.let { candidate ->
                                 val id = candidate.id ?: return@let
                                 val accessKey = candidate.accessKey?.takeIf { it.isNotBlank() } ?: return@let
-                                downloadLyrics(id, accessKey)?.normalize()?.let { return@runCatching it }
+                                downloadLyricsFn(id, accessKey)
+                                    ?.normalize()
+                                    ?.takeIf { it.value.isNotBlank() }
+                                    ?.let { return@runCatching it }
                             }
                         }
                     }
@@ -94,10 +198,13 @@ object KuGou {
                 }
             }
 
-            searchLyricsByKeyword(keyword).firstOrNull()?.let { candidate ->
+            searchLyricsByKeywordFn(keyword).firstOrNull()?.let { candidate ->
                 val id = candidate.id ?: return@let
                 val accessKey = candidate.accessKey?.takeIf { it.isNotBlank() } ?: return@let
-                downloadLyrics(id, accessKey)?.normalize()?.let { return@runCatching it }
+                downloadLyricsFn(id, accessKey)
+                    ?.normalize()
+                    ?.takeIf { it.value.isNotBlank() }
+                    ?.let { return@runCatching it }
             }
 
             null

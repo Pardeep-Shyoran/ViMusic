@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.mozilla.javascript.Context
+import org.mozilla.javascript.ContextFactory
 import org.mozilla.javascript.Function
 
 /**
@@ -18,6 +19,16 @@ object YoutubeJavaScriptChallenge {
     private const val IFRAME_API_URL = "https://www.youtube.com/iframe_api"
     private const val EMBED_FALLBACK_URL = "https://www.youtube.com/embed/"
     private const val PLAYER_JS_TTL_MS = 6 * 60 * 60 * 1000L
+    private const val RHINO_INSTRUCTION_THRESHOLD = 10_000
+    private const val RHINO_MAX_INSTRUCTIONS = 500_000L
+    private const val RHINO_TIMEOUT_NANOS = 2_000_000_000L
+
+    private val REGEX_START_CHARS = setOf(
+        '=', '(', '[', ',', ':', ';', '!', '&', '|', '?', '{', '}', '\n',
+    )
+    private val REGEX_START_KEYWORDS = setOf(
+        "return", "case", "throw", "typeof", "void", "delete", "in", "instanceof", "new", "else", "do",
+    )
 
     private val PLAYER_ID_REGEX = Regex("""(?:/|\\/)s(?:/|\\/)player(?:/|\\/)([a-zA-Z0-9_-]+)(?:/|\\/)""")
     private val SIGNATURE_TIMESTAMP_REGEX = Regex("""["']?signatureTimestamp["']?\s*:\s*(\d+)""")
@@ -139,15 +150,52 @@ object YoutubeJavaScriptChallenge {
         return null
     }
 
-    internal fun evaluateSignatureWithRhino(script: String, signature: String): String? {
-        val rhino = Context.enter()
-        return try {
-            rhino.isInterpretedMode = true
-            rhino.languageVersion = Context.VERSION_ES6
+    private class ScriptExecutionTimeoutError : Error("Rhino execution budget exceeded")
+
+    private class TimedContext(factory: ContextFactory) : Context(factory) {
+        var deadlineNanos: Long = System.nanoTime() + RHINO_TIMEOUT_NANOS
+        var executedInstructions: Long = 0L
+
+        fun resetBudget() {
+            deadlineNanos = System.nanoTime() + RHINO_TIMEOUT_NANOS
+            executedInstructions = 0L
+        }
+    }
+
+    private class SandboxedContextFactory : ContextFactory() {
+        override fun makeContext(): Context = TimedContext(this).apply {
+            isInterpretedMode = true
+            languageVersion = Context.VERSION_ES6
+            instructionObserverThreshold = RHINO_INSTRUCTION_THRESHOLD
             try {
-                rhino.setClassShutter { false }
+                setClassShutter { false }
             } catch (_: SecurityException) {
             }
+        }
+
+        override fun observeInstructionCount(cx: Context, instructionCount: Int) {
+            val timedCx = cx as? TimedContext ?: return
+            timedCx.executedInstructions += instructionCount
+            if (timedCx.executedInstructions > RHINO_MAX_INSTRUCTIONS ||
+                System.nanoTime() > timedCx.deadlineNanos
+            ) {
+                throw ScriptExecutionTimeoutError()
+            }
+        }
+    }
+
+    private val rhinoContextFactory = SandboxedContextFactory()
+
+    internal fun evaluateSignatureWithRhino(script: String, signature: String): String? {
+        val rhino = rhinoContextFactory.enterContext()
+        if (rhino is TimedContext) {
+            rhino.resetBudget()
+        } else {
+            rhino.isInterpretedMode = true
+            rhino.languageVersion = Context.VERSION_ES6
+            rhino.instructionObserverThreshold = RHINO_INSTRUCTION_THRESHOLD
+        }
+        return try {
             val scope = rhino.initSafeStandardObjects()
             rhino.evaluateString(scope, script, "youtube-sig", 1, null)
             val decodeFn = scope.get("__decodeSig", scope) as? Function ?: return null
@@ -260,16 +308,33 @@ object YoutubeJavaScriptChallenge {
         return "var $objName = $body;"
     }
 
-    private fun findMatchingBrace(source: String, openBraceIndex: Int): Int? {
+    internal fun findMatchingBrace(source: String, openBraceIndex: Int): Int? {
         var depth = 0
         var inSingleQuote = false
         var inDoubleQuote = false
         var inRegex = false
+        var inRegexCharClass = false
+        var inLineComment = false
+        var inBlockComment = false
         var escaped = false
 
         var i = openBraceIndex
         while (i < source.length) {
             val ch = source[i]
+            if (inLineComment) {
+                if (ch == '\n' || ch == '\r') inLineComment = false
+                i++
+                continue
+            }
+            if (inBlockComment) {
+                if (ch == '*' && source.getOrNull(i + 1) == '/') {
+                    inBlockComment = false
+                    i += 2
+                    continue
+                }
+                i++
+                continue
+            }
             if (escaped) {
                 escaped = false
                 i++
@@ -292,10 +357,15 @@ object YoutubeJavaScriptChallenge {
                 continue
             }
             if (inRegex) {
-                when (ch) {
-                    '\\' -> escaped = true
-                    '/' -> inRegex = false
-                    '\n', '\r' -> inRegex = false
+                when {
+                    ch == '\\' -> escaped = true
+                    inRegexCharClass -> if (ch == ']') inRegexCharClass = false
+                    ch == '[' -> inRegexCharClass = true
+                    ch == '/' -> inRegex = false
+                    ch == '\n' || ch == '\r' -> {
+                        inRegex = false
+                        inRegexCharClass = false
+                    }
                 }
                 i++
                 continue
@@ -304,6 +374,25 @@ object YoutubeJavaScriptChallenge {
             when (ch) {
                 '\'' -> inSingleQuote = true
                 '"' -> inDoubleQuote = true
+                '/' -> {
+                    val next = source.getOrNull(i + 1)
+                    when {
+                        next == '/' -> {
+                            inLineComment = true
+                            i += 2
+                            continue
+                        }
+                        next == '*' -> {
+                            inBlockComment = true
+                            i += 2
+                            continue
+                        }
+                        isRegexStartContext(source, i) -> {
+                            inRegex = true
+                            inRegexCharClass = false
+                        }
+                    }
+                }
                 '{' -> depth++
                 '}' -> {
                     depth--
@@ -313,5 +402,26 @@ object YoutubeJavaScriptChallenge {
             i++
         }
         return null
+    }
+
+    private fun isRegexStartContext(source: String, slashIndex: Int): Boolean {
+        var j = slashIndex - 1
+        while (j >= 0 && (source[j] == ' ' || source[j] == '\t' || source[j] == '\r')) {
+            j--
+        }
+        if (j < 0) return true
+        val prev = source[j]
+        if (prev in REGEX_START_CHARS) return true
+        if (prev.isLetterOrDigit() || prev == '_' || prev == '$') {
+            var start = j
+            while (start > 0 && (source[start - 1].isLetterOrDigit() || source[start - 1] == '_' || source[start - 1] == '$')) {
+                start--
+            }
+            val beforeIdent = if (start > 0) source[start - 1] else null
+            if (beforeIdent == '.') return false
+            val token = source.substring(start, j + 1)
+            return token in REGEX_START_KEYWORDS
+        }
+        return false
     }
 }

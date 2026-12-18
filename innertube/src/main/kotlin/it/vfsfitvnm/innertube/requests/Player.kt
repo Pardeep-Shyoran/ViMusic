@@ -101,7 +101,7 @@ suspend fun Innertube.player(
             .withClientAudioMetadata(effectiveContext.isMusicClient)
             .resolveCipheredFormatsIfNeeded()
 
-        if (response.playerConfig != null) {
+        if (response.playerConfig?.audioConfig != null) {
             lastPlayerConfig = response.playerConfig
         }
 
@@ -113,7 +113,7 @@ suspend fun Innertube.player(
 
         if (hasPlayableStream) {
             return@runCatchingNonCancellable response.copy(
-                playerConfig = response.playerConfig ?: lastPlayerConfig,
+                playerConfig = resolveFallbackPlayerConfig(response.playerConfig, lastPlayerConfig),
                 resolvedUserAgent = effectiveContext.client.userAgent,
                 resolvedClientName = effectiveContext.client.clientName,
             )
@@ -129,7 +129,7 @@ suspend fun Innertube.player(
                 (currentErrorStatus !in SPECIFIC_PLAYABILITY_STATUSES && status in SPECIFIC_PLAYABILITY_STATUSES)
             ) {
                 playabilityErrorResponse = response.copy(
-                    playerConfig = response.playerConfig ?: lastPlayerConfig,
+                    playerConfig = resolveFallbackPlayerConfig(response.playerConfig, lastPlayerConfig),
                     resolvedUserAgent = effectiveContext.client.userAgent,
                     resolvedClientName = effectiveContext.client.clientName,
                 )
@@ -143,10 +143,6 @@ suspend fun Innertube.player(
                 else ->
                     IllegalStateException("Missing playability status in player response for ${body.videoId}")
             }
-        }
-
-        if (isIos && status != "OK" && response.streamingData?.adaptiveFormats.isNullOrEmpty()) {
-            continue
         }
     }
 
@@ -176,9 +172,20 @@ internal fun buildPlayerHeaders(context: Context): Map<String, String> =
         emptyMap()
     }
 
+internal fun resolveFallbackPlayerConfig(
+    responseConfig: PlayerResponse.PlayerConfig?,
+    fallbackConfig: PlayerResponse.PlayerConfig?,
+): PlayerResponse.PlayerConfig? =
+    if (responseConfig?.audioConfig != null) responseConfig else (fallbackConfig ?: responseConfig)
+
 internal fun PlayerResponse.withClientAudioMetadata(isMusicClient: Boolean): PlayerResponse {
     val updatedConfig = playerConfig?.let { config ->
-        config.copy(audioConfig = config.audioConfig?.copy(isMusicClient = isMusicClient))
+        config.copy(
+            audioConfig = config.audioConfig?.copy(
+                isMusicClient = isMusicClient,
+                hasClientMetadata = true,
+            )
+        )
     }
     return copy(playerConfig = updatedConfig)
 }

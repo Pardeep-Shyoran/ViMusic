@@ -19,6 +19,7 @@ import it.vfsfitvnm.innertube.requests.findTabBrowseId
 import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.innertube.requests.playlistBrowseFieldMask
 import it.vfsfitvnm.innertube.requests.playlistContinuationFieldMask
+import it.vfsfitvnm.innertube.requests.resolveFallbackPlayerConfig
 import it.vfsfitvnm.innertube.requests.toArtistPage
 import it.vfsfitvnm.innertube.requests.toLyricsText
 import it.vfsfitvnm.innertube.requests.toPlaylistOrAlbumPage
@@ -27,11 +28,16 @@ import it.vfsfitvnm.innertube.requests.toRelatedPage
 import it.vfsfitvnm.innertube.requests.withClientAudioMetadata
 import it.vfsfitvnm.innertube.utils.alignedArtistNamesAndIds
 import it.vfsfitvnm.innertube.utils.from
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -962,6 +968,110 @@ class Test {
         val (names, ids) = authors.alignedArtistNamesAndIds()!!
         assertEquals(listOf("Artist A", "Artist B"), names)
         assertEquals(listOf("UC_A", "UC_B"), ids)
+    }
+
+    @Test
+    fun `Rhino aborts infinite loop via instruction budget and findMatchingBrace handles regex literals`() {
+        val infiniteLoopScript = """
+            var __decodeSig = function(a) {
+                try {
+                    while (true) {}
+                } catch (e) {
+                    return "escaped";
+                }
+                return a;
+            };
+        """.trimIndent()
+        val startMs = System.currentTimeMillis()
+        assertNull(YoutubeJavaScriptChallenge.evaluateSignatureWithRhino(infiniteLoopScript, "test"))
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("Expected Rhino timeout under 2500ms, took ${elapsedMs}ms", elapsedMs < 2_500L)
+
+        val jsWithRegexes = """
+            function fn(a){var r=/{}/;var q=/'/;var c=[/}/];var x=10/2;return /{[']}/.test(a)?a.slice(1):a}
+        """.trimIndent()
+        val openBrace = jsWithRegexes.indexOf('{')
+        val closeBrace = YoutubeJavaScriptChallenge.findMatchingBrace(jsWithRegexes, openBrace)
+        assertEquals(jsWithRegexes.lastIndexOf('}'), closeBrace)
+
+        val playerJsWithRegex = """
+            var Xy={
+                aa:function(a){var r=/{[']}/;return r.test(a.join(""))?a.reverse():a.reverse()}
+            };
+            var decipher=function(a){a=a.split("");var z=/{}/;Xy.aa(a);return a.join("")};
+            c&&(c=decipher(decodeURIComponent(c)),a.set(b,encodeURIComponent(c)));
+        """.trimIndent()
+        assertEquals("CBA", YoutubeJavaScriptChallenge.decodeSignature(playerJsWithRegex, "ABC"))
+    }
+
+    @Test
+    fun `Innertube redirect allowlist accepts YouTube-Google HTTPS hosts and rejects untrusted targets`() {
+        assertTrue(Innertube.isAllowedRedirectUrl("https://music.youtube.com/browse".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://www.youtube.com/watch?v=1".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://rr1---sn.googlevideo.com/videoplayback".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://www.gstatic.com/player.js".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://youtubei.googleapis.com/youtubei/v1/player".toHttpUrl()))
+
+        assertFalse(Innertube.isAllowedRedirectUrl("http://music.youtube.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://notyoutube.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://youtube.com.evil.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://evil.example/steal".toHttpUrl()))
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/evil") { exchange ->
+            exchange.responseHeaders.add("Location", "https://evil.example/steal")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/downgrade") { exchange ->
+            exchange.responseHeaders.add("Location", "http://music.youtube.com/insecure")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            for (path in listOf("/evil", "/downgrade")) {
+                val request = Request.Builder().url("http://127.0.0.1:$port$path").get().build()
+                val thrown = runCatching { Innertube.okHttpClient.newCall(request).execute().close() }.exceptionOrNull()
+                assertTrue("Expected IOException for $path, got $thrown", thrown is IOException)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `fallback playerConfig preserves source client loudness offset consistently`() {
+        val vrConfig = PlayerResponse(
+            playerConfig = PlayerResponse.PlayerConfig(
+                audioConfig = PlayerResponse.PlayerConfig.AudioConfig(loudnessDb = -5.0)
+            )
+        ).withClientAudioMetadata(false).playerConfig
+
+        val musicFallbackResponse = PlayerResponse(
+            playerConfig = null,
+            resolvedClientName = "ANDROID_MUSIC",
+        ).copy(
+            playerConfig = resolveFallbackPlayerConfig(null, vrConfig)
+        )
+        assertEquals(-5.0f, musicFallbackResponse.playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(-5.0f, musicFallbackResponse.normalizedLoudnessDb!!, 0.001f)
+
+        val musicConfig = PlayerResponse(
+            playerConfig = PlayerResponse.PlayerConfig(
+                audioConfig = PlayerResponse.PlayerConfig.AudioConfig(loudnessDb = -5.0)
+            )
+        ).withClientAudioMetadata(true).playerConfig
+
+        val vrFallbackResponse = PlayerResponse(
+            playerConfig = null,
+            resolvedClientName = "ANDROID_VR",
+        ).copy(
+            playerConfig = resolveFallbackPlayerConfig(null, musicConfig)
+        )
+        assertEquals(2.0f, vrFallbackResponse.playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(2.0f, vrFallbackResponse.normalizedLoudnessDb!!, 0.001f)
     }
 
     @Ignore("Live network smoke test - run manually with internet access")
