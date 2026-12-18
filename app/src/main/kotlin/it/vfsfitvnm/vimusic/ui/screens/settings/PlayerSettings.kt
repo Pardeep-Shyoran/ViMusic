@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
@@ -33,6 +34,7 @@ import it.vfsfitvnm.vimusic.utils.DEFAULT_PLAYBACK_SPEED
 import it.vfsfitvnm.vimusic.utils.MIN_VOLUME_BOOST_MB
 import it.vfsfitvnm.vimusic.utils.autoPipOnLeaveKey
 import it.vfsfitvnm.vimusic.utils.formatPlaybackBadgeText
+import it.vfsfitvnm.vimusic.utils.http3EnabledKey
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid6
 import it.vfsfitvnm.vimusic.utils.isAtLeastAndroid8
 import it.vfsfitvnm.vimusic.utils.isPlaybackModified
@@ -40,6 +42,7 @@ import it.vfsfitvnm.vimusic.utils.persistentQueueKey
 import it.vfsfitvnm.vimusic.utils.pipShowLyricsKey
 import it.vfsfitvnm.vimusic.utils.playbackPitchKey
 import it.vfsfitvnm.vimusic.utils.playbackSpeedKey
+import it.vfsfitvnm.vimusic.utils.poTokenEnabledKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
 import it.vfsfitvnm.vimusic.utils.resumePlaybackWhenDeviceConnectedKey
 import it.vfsfitvnm.vimusic.utils.skipSilenceKey
@@ -63,6 +66,8 @@ fun PlayerSettings() {
     var pipShowLyrics by rememberPreference(pipShowLyricsKey, true)
     var skipSilence by rememberPreference(skipSilenceKey, false)
     var volumeNormalization by rememberPreference(volumeNormalizationKey, false)
+    var poTokenEnabled by rememberPreference(poTokenEnabledKey, true)
+    var http3Enabled by rememberPreference(http3EnabledKey, true)
     val playbackSpeed by rememberPreference(playbackSpeedKey, DEFAULT_PLAYBACK_SPEED)
     val playbackPitch by rememberPreference(playbackPitchKey, DEFAULT_PLAYBACK_PITCH)
     val volumeBoost by rememberPreference(volumeBoostKey, MIN_VOLUME_BOOST_MB)
@@ -184,5 +189,29 @@ fun PlayerSettings() {
                 }
             }
         )
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "STREAMING & TRANSPORT")
+
+        SwitchSettingEntry(
+            title = "BotGuard PO Token",
+            text = "Mint YouTube integrity tokens to reduce playback restrictions",
+            isChecked = poTokenEnabled,
+            onCheckedChange = {
+                poTokenEnabled = it
+            }
+        )
+
+        if (BuildConfig.HTTP3_ENABLED) {
+            SwitchSettingEntry(
+                title = "HTTP/3 transport",
+                text = "Use QUIC/HTTP/3 for faster and more resilient audio streaming",
+                isChecked = http3Enabled,
+                onCheckedChange = {
+                    http3Enabled = it
+                }
+            )
+        }
     }
 }

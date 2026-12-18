@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.player
 
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -44,7 +45,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
@@ -66,8 +67,122 @@ import it.vfsfitvnm.vimusic.utils.thumbnail
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
+
+internal data class PlaybackErrorDisplay(
+    val category: String,
+    val message: String,
+    val diagnosticDetail: String?
+)
+
+@OptIn(UnstableApi::class)
+internal fun classifyPlaybackError(error: Throwable?): PlaybackErrorDisplay {
+    val causes = error?.let {
+        generateSequence(it) { t -> t.cause }.take(16).toList()
+    }.orEmpty()
+
+    val diagnosticDetail = causes
+        .mapNotNull { cause ->
+            val name = cause::class.java.simpleName.ifBlank { "Throwable" }
+            val msg = cause.message?.takeIf { m -> m.isNotBlank() }
+            if (msg != null) "$name: $msg" else name
+        }
+        .distinct()
+        .joinToString(" <- ")
+        .takeIf { it.isNotBlank() }
+
+    val httpError = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+    val remoteError = causes.filterIsInstance<RemotePlaybackException>().firstOrNull()
+
+    return when {
+        causes.any { it is UnresolvedAddressException || it is UnknownHostException } ->
+            PlaybackErrorDisplay(
+                category = "Network Error",
+                message = "Couldn't reach the server. Check your internet connection.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        causes.any { it is SocketTimeoutException } ->
+            PlaybackErrorDisplay(
+                category = "Connection Timeout",
+                message = "The audio stream request timed out.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        causes.any { it is PlayableFormatNotFoundException } ->
+            PlaybackErrorDisplay(
+                category = "Format Unavailable",
+                message = "Couldn't find a playable audio format for this track.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        causes.any { it is UnplayableException } ->
+            PlaybackErrorDisplay(
+                category = "Track Unplayable",
+                message = "The source for this song is unavailable or has been removed.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        causes.any { it is LoginRequiredException } ->
+            PlaybackErrorDisplay(
+                category = "Server Restriction",
+                message = "This song cannot be played due to server or age restrictions.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        causes.any { it is VideoIdMismatchException } ->
+            PlaybackErrorDisplay(
+                category = "Video ID Mismatch",
+                message = "The returned stream didn't match the requested track.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        httpError != null -> when (httpError.responseCode) {
+            403, 410 -> PlaybackErrorDisplay(
+                category = "Stream Expired (HTTP ${httpError.responseCode})",
+                message = "The stream link expired or was rejected by the server.",
+                diagnosticDetail = diagnosticDetail
+            )
+            429 -> PlaybackErrorDisplay(
+                category = "Rate Limited (HTTP 429)",
+                message = "Too many requests right now. Please wait and retry.",
+                diagnosticDetail = diagnosticDetail
+            )
+            in 500..599 -> PlaybackErrorDisplay(
+                category = "Server Error (HTTP ${httpError.responseCode})",
+                message = "Upstream media server is temporarily unavailable.",
+                diagnosticDetail = diagnosticDetail
+            )
+            else -> PlaybackErrorDisplay(
+                category = "Streaming Error (HTTP ${httpError.responseCode})",
+                message = "Failed to stream audio from the server.",
+                diagnosticDetail = diagnosticDetail
+            )
+        }
+
+        remoteError != null -> PlaybackErrorDisplay(
+            category = "Remote Playback Error",
+            message = remoteError.message ?: "The remote source returned a playback error.",
+            diagnosticDetail = diagnosticDetail
+        )
+
+        causes.any { it is HttpDataSource.HttpDataSourceException || it is IOException } ->
+            PlaybackErrorDisplay(
+                category = "Network Streaming Error",
+                message = "A network error interrupted audio playback.",
+                diagnosticDetail = diagnosticDetail
+            )
+
+        else -> PlaybackErrorDisplay(
+            category = "Playback Error",
+            message = "An unknown playback error has occurred.",
+            diagnosticDetail = diagnosticDetail
+        )
+    }
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -92,22 +207,43 @@ fun Thumbnail(
         mutableStateOf(player.currentWindow)
     }
 
-    var error by remember {
-        mutableStateOf<PlaybackException?>(player.playerError)
+    val currentWindowMediaId = nullableWindow?.mediaItem?.mediaId
+
+    var error by remember(currentWindowMediaId) {
+        mutableStateOf<PlaybackException?>(
+            player.playerError?.takeIf {
+                player.currentMediaItem?.mediaId == currentWindowMediaId
+            }
+        )
     }
 
     player.DisposableListener {
         object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 nullableWindow = player.currentWindow
+                error = player.playerError?.takeIf {
+                    player.currentMediaItem?.mediaId == mediaItem?.mediaId
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                error = player.playerError
+                error = if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                    null
+                } else {
+                    player.playerError?.takeIf {
+                        player.currentMediaItem?.mediaId == nullableWindow?.mediaItem?.mediaId
+                    }
+                }
             }
 
             override fun onPlayerError(playbackException: PlaybackException) {
                 error = playbackException
+                val display = classifyPlaybackError(playbackException)
+                Log.w(
+                    "PlaybackError",
+                    "mediaId=${player.currentMediaItem?.mediaId} category=${display.category} detail=${display.diagnosticDetail}",
+                    playbackException
+                )
             }
         }
     }
@@ -167,6 +303,11 @@ fun Thumbnail(
         contentAlignment = Alignment.Center,
         label = "thumbnail"
     ) { currentWindow ->
+        val isWindowError = error != null && currentWindow.mediaItem.mediaId == window.mediaItem.mediaId
+        val errorDisplay = remember(error, isWindowError) {
+            if (isWindowError) classifyPlaybackError(error) else null
+        }
+
         val thumbnailShadowElevation by animateDpAsState(
             targetValue = if (window == currentWindow) 8.dp else 0.dp,
             animationSpec = tween(
@@ -176,7 +317,7 @@ fun Thumbnail(
             label = "thumbnailShadowElevation"
         )
         val blurRadius by animateDpAsState(
-            targetValue = if (isShowingLyrics || error != null || isShowingStatsForNerds) 8.dp else 0.dp,
+            targetValue = if (isShowingLyrics || isWindowError || isShowingStatsForNerds) 8.dp else 0.dp,
             animationSpec = tween(durationMillis = 500),
             label = "thumbnailBlurRadius"
         )
@@ -255,7 +396,7 @@ fun Thumbnail(
 
             Lyrics(
                 mediaId = currentWindow.mediaItem.mediaId,
-                isDisplayed = isShowingLyrics && error == null,
+                isDisplayed = isShowingLyrics && !isWindowError,
                 onDismiss = { onShowLyrics(false) },
                 ensureSongInserted = { Database.insert(currentWindow.mediaItem) },
                 size = thumbnailSizeDp,
@@ -266,7 +407,7 @@ fun Thumbnail(
 
             StatsForNerds(
                 mediaId = currentWindow.mediaItem.mediaId,
-                isDisplayed = isShowingStatsForNerds && error == null,
+                isDisplayed = isShowingStatsForNerds && !isWindowError,
                 onDismiss = { onShowStatsForNerds(false) }
             )
 
@@ -286,34 +427,14 @@ fun Thumbnail(
             )
 
             PlaybackError(
-                isDisplayed = error != null,
-                messageProvider = {
-                    val causes = error?.let {
-                        generateSequence<Throwable>(it) { t -> t.cause }.toList()
-                    }.orEmpty()
-                    when {
-                        causes.any { it is UnresolvedAddressException || it is UnknownHostException } ->
-                            "A network error has occurred"
-                        causes.any { it is PlayableFormatNotFoundException } ->
-                            "Couldn't find a playable audio format"
-                        causes.any { it is UnplayableException } ->
-                            "The original video source of this song has been deleted"
-                        causes.any { it is LoginRequiredException } ->
-                            "This song cannot be played due to server restrictions"
-                        causes.any { it is VideoIdMismatchException } ->
-                            "The returned video id doesn't match the requested one"
-                        else -> {
-                            val httpError = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
-                            val remoteError = causes.filterIsInstance<RemotePlaybackException>().firstOrNull()
-                            when {
-                                httpError != null -> "Streaming error (HTTP ${httpError.responseCode})"
-                                remoteError?.message != null -> remoteError.message!!
-                                else -> "An unknown playback error has occurred"
-                            }
-                        }
-                    }
-                },
-                onDismiss = player::prepare
+                isDisplayed = isWindowError,
+                categoryProvider = { errorDisplay?.category ?: "Playback Error" },
+                messageProvider = { errorDisplay?.message ?: "An unknown playback error has occurred." },
+                onDismiss = {
+                    error = null
+                    player.prepare()
+                    player.play()
+                }
             )
         }
     }

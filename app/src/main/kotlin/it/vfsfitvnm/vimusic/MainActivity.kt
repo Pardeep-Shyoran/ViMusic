@@ -13,6 +13,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
@@ -82,6 +84,7 @@ import it.vfsfitvnm.innertube.requests.song
 import it.vfsfitvnm.vimusic.enums.ColorPaletteMode
 import it.vfsfitvnm.vimusic.enums.ColorPaletteName
 import it.vfsfitvnm.vimusic.enums.ThumbnailRoundness
+import it.vfsfitvnm.vimusic.extractor.extractYouTubeVideoId
 import it.vfsfitvnm.vimusic.service.PlayerService
 import it.vfsfitvnm.vimusic.ui.components.BottomSheetMenu
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
@@ -121,6 +124,55 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.URI
+
+private val ALLOWED_YOUTUBE_HOSTS = setOf(
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be"
+)
+
+private val SAFE_YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{2,64}$")
+
+internal fun validateYouTubeHttpsUrl(rawUrl: String?): String? {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+    if (parsed.rawUserInfo != null) return null
+    val host = parsed.host?.lowercase() ?: return null
+    if (host !in ALLOWED_YOUTUBE_HOSTS) return null
+    return parsed.toASCIIString()
+}
+
+internal fun validateYouTubePlaylistOrChannelId(id: String?): String? {
+    val trimmed = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return trimmed.takeIf { SAFE_YOUTUBE_ID_REGEX.matches(it) }
+}
+
+internal fun parseSafeDeepLinkIntent(url: String): Intent? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return null
+
+    validateYouTubeHttpsUrl(trimmed)?.let { safeUrl ->
+        return Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+    }
+
+    val parsed = runCatching {
+        Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
+    }.getOrNull() ?: return null
+
+    parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+    parsed.component = null
+    parsed.selector = null
+
+    val safeData = validateYouTubeHttpsUrl(parsed.dataString) ?: return null
+    parsed.data = safeData.toUri()
+    return parsed
+}
 
 class MainActivity : ComponentActivity(), PersistMapOwner {
     private val serviceConnection = object : ServiceConnection {
@@ -429,7 +481,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 HomeScreen(
                                     onPlaylistUrl = { url ->
-                                        onNewIntent(Intent.parseUri(url, 0))
+                                        parseSafeDeepLinkIntent(url)?.let(::handleDeepLinkIntent)
                                     }
                                 )
 
@@ -501,7 +553,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     } else {
                         if (playerBottomSheetState.isDismissed) {
                             if (launchedFromNotification) {
-                                intent.replaceExtras(Bundle())
+                                intent?.replaceExtras(Bundle())
                                 playerBottomSheetState.expand(tween(700))
                             } else {
                                 playerBottomSheetState.collapse(tween(700))
@@ -528,22 +580,31 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             }
         }
 
-        onNewIntent(intent)
+        handleDeepLinkIntent(intent)
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
 
-        val uri = intent?.data ?: return
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val rawUri = intent?.data ?: return
 
         intent.data = null
-        this.intent = null
+        if (this.intent === intent) {
+            this.intent = null
+        }
+
+        val validatedUrl = validateYouTubeHttpsUrl(rawUri.toString()) ?: return
+        val uri = validatedUrl.toUri()
 
         Toast.makeText(this, "Opening url...", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch(Dispatchers.IO) {
             when (val path = uri.pathSegments.firstOrNull()) {
-                "playlist" -> uri.getQueryParameter("list")?.let { playlistId ->
+                "playlist" -> validateYouTubePlaylistOrChannelId(uri.getQueryParameter("list"))?.let { playlistId ->
                     val browseId = "VL$playlistId"
 
                     if (playlistId.startsWith("OLAK5uy_")) {
@@ -557,15 +618,11 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     }
                 }
 
-                "channel", "c" -> uri.lastPathSegment?.let { channelId ->
+                "channel", "c" -> validateYouTubePlaylistOrChannelId(uri.lastPathSegment)?.let { channelId ->
                     artistRoute.ensureGlobal(channelId)
                 }
 
-                else -> when {
-                    path == "watch" -> uri.getQueryParameter("v")
-                    uri.host == "youtu.be" -> path
-                    else -> null
-                }?.let { videoId ->
+                else -> extractYouTubeVideoId(validatedUrl)?.let { videoId ->
                     Innertube.song(videoId)?.getOrNull()?.let { song ->
                         val binder = snapshotFlow { binder }.filterNotNull().first()
                         withContext(Dispatchers.Main) {

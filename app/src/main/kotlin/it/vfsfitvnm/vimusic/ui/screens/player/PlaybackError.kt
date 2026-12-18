@@ -7,7 +7,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,21 +22,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import it.vfsfitvnm.vimusic.ui.styling.PureBlackColorPalette
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
+import it.vfsfitvnm.vimusic.ui.styling.PureBlackColorPalette
 import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.color
 import it.vfsfitvnm.vimusic.utils.medium
+import it.vfsfitvnm.vimusic.utils.semiBold
 
 @Composable
 fun PlaybackError(
     isDisplayed: Boolean,
     messageProvider: () -> String,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    categoryProvider: () -> String = { "Playback Error" },
+    actionLabel: String = "Tap to retry"
 ) {
-    val (_, typography) = LocalAppearance.current
+    val (colorPalette, typography) = LocalAppearance.current
+    val lastCategory = remember { arrayOfNulls<String>(1) }
     val lastMessage = remember { arrayOfNulls<String>(1) }
+
+    val category = if (isDisplayed) {
+        categoryProvider().also { lastCategory[0] = it }
+    } else {
+        lastCategory[0] ?: "Playback Error"
+    }
     val message = if (isDisplayed) {
         messageProvider().also { lastMessage[0] = it }
     } else {
@@ -68,14 +80,31 @@ fun PlaybackError(
             modifier = Modifier
                 .align(Alignment.TopCenter)
         ) {
-            BasicText(
-                text = message,
-                style = typography.xs.center.medium.color(PureBlackColorPalette.text),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
-                    .background(Color.Black.copy(0.4f))
-                    .padding(all = 8.dp)
+                    .background(Color.Black.copy(0.55f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .fillMaxWidth()
-            )
+            ) {
+                BasicText(
+                    text = category,
+                    style = typography.xs.center.semiBold.color(PureBlackColorPalette.text)
+                )
+
+                if (message.isNotBlank()) {
+                    BasicText(
+                        text = message,
+                        style = typography.xs.center.medium.color(PureBlackColorPalette.textSecondary)
+                    )
+                }
+
+                BasicText(
+                    text = actionLabel,
+                    style = typography.xxs.center.semiBold.color(colorPalette.accent)
+                )
+            }
         }
     }
 }

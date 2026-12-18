@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="data.db" />
+    <exclude domain="database" path="data.db-wal" />
+    <exclude domain="database" path="data.db-shm" />
+    <exclude domain="database" path="data.db-journal" />
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="root" path="cache/" />
+    <exclude domain="root" path="code_cache/" />
+    <exclude domain="file" path="coil/" />
+    <exclude domain="file" path="exoplayer/" />
+    <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
+</full-backup-content>

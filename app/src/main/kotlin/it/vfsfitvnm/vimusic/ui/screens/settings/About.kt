@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 private const val LATEST_RELEASE_API_URL =
@@ -50,12 +51,24 @@ private const val LATEST_RELEASE_API_URL =
 private const val RELEASES_FALLBACK_URL =
     "https://github.com/Pardeep-Shyoran/ViMusic/releases"
 
+internal fun validateGitHubReleaseUrl(rawUrl: String?): String {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return RELEASES_FALLBACK_URL
+    val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return RELEASES_FALLBACK_URL
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return RELEASES_FALLBACK_URL
+    if (parsed.rawUserInfo != null) return RELEASES_FALLBACK_URL
+    val host = parsed.host?.lowercase() ?: return RELEASES_FALLBACK_URL
+    if (host != "github.com") return RELEASES_FALLBACK_URL
+    val path = parsed.path ?: return RELEASES_FALLBACK_URL
+    if (!path.startsWith("/Pardeep-Shyoran/ViMusic/")) return RELEASES_FALLBACK_URL
+    if (path.endsWith(".apk", ignoreCase = true)) return RELEASES_FALLBACK_URL
+    return parsed.toASCIIString()
+}
+
 private data class GitHubRelease(
     val version: String,
     val name: String,
     val body: String,
-    val downloadUrl: String,
-    val hasApkAsset: Boolean
+    val releaseUrl: String
 )
 
 private suspend fun fetchLatestRelease(): GitHubRelease = withContext(Dispatchers.IO) {
@@ -84,31 +97,13 @@ private suspend fun fetchLatestRelease(): GitHubRelease = withContext(Dispatcher
         val normalizedVersion = tagName.removePrefix("v").removePrefix("V")
         val name = json.optString("name").trim().ifEmpty { "v$normalizedVersion" }
         val body = json.optString("body").trim().ifEmpty { "No release notes provided." }
-        val htmlUrl = json.optString("html_url").trim().ifEmpty { RELEASES_FALLBACK_URL }
-
-        var apkDownloadUrl: String? = null
-        val assets = json.optJSONArray("assets")
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val assetName = asset.optString("name").trim()
-                val browserDownloadUrl = asset.optString("browser_download_url").trim()
-                if (browserDownloadUrl.isNotEmpty() &&
-                    (assetName.endsWith(".apk", ignoreCase = true) ||
-                        browserDownloadUrl.endsWith(".apk", ignoreCase = true))
-                ) {
-                    apkDownloadUrl = browserDownloadUrl
-                    break
-                }
-            }
-        }
+        val releaseUrl = validateGitHubReleaseUrl(json.optString("html_url"))
 
         GitHubRelease(
             version = normalizedVersion,
             name = name,
             body = body,
-            downloadUrl = apkDownloadUrl ?: htmlUrl,
-            hasApkAsset = apkDownloadUrl != null
+            releaseUrl = releaseUrl
         )
     } finally {
         connection.disconnect()
@@ -211,11 +206,11 @@ fun About() {
                     )
 
                     DialogTextButton(
-                        text = if (release.hasApkAsset) "Download" else "View Release",
+                        text = "View Release",
                         primary = true,
                         onClick = {
                             showUpdateDialog = false
-                            uriHandler.openUri(release.downloadUrl)
+                            uriHandler.openUri(validateGitHubReleaseUrl(release.releaseUrl))
                         }
                     )
                 }
