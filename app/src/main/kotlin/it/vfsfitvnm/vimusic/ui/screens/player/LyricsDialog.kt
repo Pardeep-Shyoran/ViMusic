@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +45,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +82,7 @@ import it.vfsfitvnm.vimusic.utils.thumbnail
 import it.vfsfitvnm.vimusic.utils.verticalFadingEdge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 fun LyricsDialog(
@@ -97,7 +99,8 @@ fun LyricsDialog(
         val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
         val context = LocalContext.current
         val currentView = LocalView.current
-        val clipboardManager = LocalClipboardManager.current
+        val clipboard = LocalClipboard.current
+        val coroutineScope = rememberCoroutineScope()
         val player = LocalPlayerServiceBinder.current?.player
 
         val state = rememberLyricsState(
@@ -296,7 +299,7 @@ fun LyricsDialog(
                                         available: Offset,
                                         source: NestedScrollSource
                                     ): Offset {
-                                        if (source == NestedScrollSource.Drag) {
+                                        if (source == NestedScrollSource.UserInput) {
                                             lastUserInteractionAt = System.currentTimeMillis()
                                         }
                                         return Offset.Zero
@@ -477,7 +480,7 @@ fun LyricsDialog(
                             icon = R.drawable.copy,
                             color = colorPalette.text,
                             enabled = hasPlainLyrics,
-                            onClick = { state.copyLyrics(clipboardManager, context) },
+                            onClick = { coroutineScope.launch { state.copyLyrics(clipboard, context) } },
                             modifier = Modifier
                                 .alpha(if (hasPlainLyrics) 1f else 0.4f)
                                 .padding(8.dp)

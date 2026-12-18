@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.ui.screens.player
 
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
@@ -15,8 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
 import androidx.room.withTransaction
@@ -150,13 +151,13 @@ class LyricsState(
         }
     }
 
-    fun copyLyrics(clipboardManager: ClipboardManager, context: Context) {
+    suspend fun copyLyrics(clipboard: Clipboard, context: Context) {
         val plain = plainLyricsText()
         if (plain == null) {
             context.toast("No lyrics to copy")
             return
         }
-        clipboardManager.setText(AnnotatedString(plain))
+        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("lyrics", plain)))
         context.toast("Lyrics copied")
     }
 

@@ -11,6 +11,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -402,6 +403,9 @@ class LockscreenPlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isUserPresentReceiverRegistered) {
             runCatching { unregisterReceiver(userPresentReceiver) }
+                .onFailure {
+                    Log.w("LockscreenPlayerActivity", "Failed to unregister user-present receiver", it)
+                }
             isUserPresentReceiverRegistered = false
         }
         super.onDestroy()
@@ -430,10 +434,12 @@ class LockscreenPlayerActivity : ComponentActivity() {
         }
 
         if (!isAtLeastAndroid6) {
+            @Suppress("DEPRECATION")
             window.statusBarColor = Color.Transparent.toArgb()
         }
 
         if (!isAtLeastAndroid8) {
+            @Suppress("DEPRECATION")
             window.navigationBarColor = Color.Transparent.toArgb()
         }
     }
