@@ -43,3 +43,30 @@
 -dontwarn javax.naming.**
 -dontwarn javax.script.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+
+# kathttp3 (HTTP/3 JNI & DNS callbacks; absent in standard flavor)
+-dontwarn dev.kathttp3.**
+-keepclassmembers class dev.kathttp3.internal.NativeBridge { native <methods>; }
+-keep class dev.kathttp3.internal.NativeCallback { *; }
+-keep interface dev.kathttp3.DnsResolver { *; }
+-keep class dev.kathttp3.ResolvedAddress { *; }
+
+# WebView @JavascriptInterface callbacks (R8 full mode)
+-keepattributes JavascriptInterface
+-keepclassmembers class it.vfsfitvnm.vimusic.extractor.NewPipePoTokenProvider** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class it.vfsfitvnm.vimusic.extractor.WebViewPoTokenGenerator {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Media3, OkHttp, and Coil 3 (R8 full mode)
+-dontwarn androidx.media3.**
+-keepclassmembers class * extends androidx.media3.common.Player$Listener { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn coil3.**
+-keep class * extends coil3.target.GenericViewTarget { *; }

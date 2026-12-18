@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- kathttp3 requires API 26+; guarded at runtime in PlatformTransportFactory. -->
+    <uses-sdk tools:overrideLibrary="dev.kathttp3" />
+</manifest>

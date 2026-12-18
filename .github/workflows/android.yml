@@ -12,14 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: set up JDK 17
+      - name: set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: "17"
+          java-version: "21"
           distribution: "temurin"
           cache: gradle
-      - name: Run tests & build APK
-        run: ./gradlew :innertube:test :kugou:test assembleDebug assembleRelease
+      - name: Run tests, lint & build APKs
+        run: ./gradlew :innertube:test :kugou:test :app:testStandardDebugUnitTest :app:testHttp3DebugUnitTest :app:assembleStandardDebug :app:assembleHttp3Debug :app:lintStandardDebug :app:assembleStandardRelease :app:assembleHttp3Release
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
