@@ -287,32 +287,41 @@ fun MediaItemMenu(
         mutableStateOf(0.dp)
     }
 
-    var albumInfo by remember {
-        mutableStateOf(mediaItem.mediaMetadata.extras?.getString("albumId")?.let { albumId ->
-            Info(albumId, null)
-        })
+    var albumInfo by remember(mediaItem.mediaId) {
+        mutableStateOf(
+            mediaItem.mediaMetadata.extras?.getString("albumId")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+                ?.let { albumId -> Info(albumId, null) }
+        )
     }
 
-    var artistsInfo by remember {
+    var artistsInfo by remember(mediaItem.mediaId) {
         mutableStateOf(
             mediaItem.mediaMetadata.extras?.getStringArrayList("artistNames")?.let { artistNames ->
                 mediaItem.mediaMetadata.extras?.getStringArrayList("artistIds")?.let { artistIds ->
-                    artistNames.zip(artistIds).map { (authorName, authorId) ->
-                        Info(authorId, authorName)
-                    }
+                    artistNames.zip(artistIds)
+                        .filter { (_, authorId) -> authorId.isNotBlank() && authorId != "null" }
+                        .map { (authorName, authorId) -> Info(authorId, authorName) }
+                        .takeIf { it.isNotEmpty() }
                 }
             }
         )
     }
 
-    var likedAt by remember {
+    var likedAt by remember(mediaItem.mediaId) {
         mutableStateOf<Long?>(null)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(mediaItem.mediaId) {
         withContext(Dispatchers.IO) {
-            if (albumInfo == null) albumInfo = Database.songAlbumInfo(mediaItem.mediaId)
-            if (artistsInfo == null) artistsInfo = Database.songArtistInfo(mediaItem.mediaId)
+            if (albumInfo == null) {
+                albumInfo = Database.songAlbumInfo(mediaItem.mediaId)
+                    ?.takeIf { it.id.isNotBlank() && it.id != "null" }
+            }
+            if (artistsInfo.isNullOrEmpty()) {
+                artistsInfo = Database.songArtistInfo(mediaItem.mediaId)
+                    .filter { it.id.isNotBlank() && it.id != "null" }
+            }
 
             Database.likedAt(mediaItem.mediaId).collect { likedAt = it }
         }
@@ -412,8 +421,8 @@ fun MediaItemMenu(
                     SongItem(
                         thumbnailUrl = mediaItem.mediaMetadata.artworkUri.thumbnail(thumbnailSizePx)
                             ?.toString(),
-                        title = mediaItem.mediaMetadata.title.toString(),
-                        authors = mediaItem.mediaMetadata.artist.toString(),
+                        title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
+                        authors = mediaItem.mediaMetadata.artist?.toString().orEmpty(),
                         duration = null,
                         thumbnailSizeDp = thumbnailSizeDp,
                         modifier = Modifier

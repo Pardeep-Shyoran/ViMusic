@@ -25,8 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
 import it.vfsfitvnm.innertube.Innertube
@@ -35,6 +40,7 @@ import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.models.Format
+import it.vfsfitvnm.vimusic.queueDispatcher
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.onOverlay
 import it.vfsfitvnm.vimusic.ui.styling.overlay
@@ -68,36 +74,74 @@ fun StatsForNerds(
             mutableStateOf(binder.cache.getCachedBytes(mediaId, 0, -1))
         }
 
-        var format by remember {
+        var format by remember(mediaId) {
             mutableStateOf<Format?>(null)
+        }
+
+        var playerError by remember(mediaId) {
+            mutableStateOf(binder.player.playerError)
+        }
+
+        DisposableEffect(binder, mediaId) {
+            val listener = object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    playerError = binder.player.playerError
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    playerError = binder.player.playerError
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    playerError = error
+                }
+            }
+
+            playerError = binder.player.playerError
+            binder.player.addListener(listener)
+
+            onDispose {
+                binder.player.removeListener(listener)
+            }
         }
 
         LaunchedEffect(mediaId) {
             Database.format(mediaId).distinctUntilChanged().collectLatest { currentFormat ->
-                if (currentFormat?.itag == null) {
+                format = currentFormat
+
+                if (currentFormat?.itag == null ||
+                    currentFormat.loudnessDb == null ||
+                    currentFormat.contentLength == null
+                ) {
                     binder.player.currentMediaItem?.takeIf { it.mediaId == mediaId }?.let { mediaItem ->
                         withContext(Dispatchers.IO) {
                             delay(2000)
                             Innertube.player(PlayerBody(videoId = mediaId))?.onSuccess { response ->
-                                response.streamingData?.highestQualityFormat?.let { format ->
-                                    Database.insert(mediaItem)
-                                    Database.insert(
-                                        Format(
+                                val existingItag = currentFormat?.itag
+                                val matchedFormat = if (existingItag != null) {
+                                    response.streamingData?.adaptiveFormats?.findLast { it.itag == existingItag }
+                                } else {
+                                    response.streamingData?.highestQualityFormat
+                                }
+                                val loudnessDb = response.playerConfig?.audioConfig?.normalizedLoudnessDb
+
+                                if (matchedFormat != null || loudnessDb != null) {
+                                    withContext(queueDispatcher) {
+                                        Database.upsertFormatMetadata(
                                             songId = mediaId,
-                                            itag = format.itag,
-                                            mimeType = format.mimeType,
-                                            bitrate = format.bitrate,
-                                            loudnessDb = response.playerConfig?.audioConfig?.normalizedLoudnessDb,
-                                            contentLength = format.contentLength,
-                                            lastModified = format.lastModified
+                                            itag = if (currentFormat?.itag == null) matchedFormat?.itag else null,
+                                            mimeType = if (currentFormat?.mimeType == null) matchedFormat?.mimeType else null,
+                                            bitrate = if (currentFormat?.bitrate == null) matchedFormat?.bitrate else null,
+                                            contentLength = if (currentFormat?.contentLength == null) matchedFormat?.contentLength else null,
+                                            loudnessDb = if (currentFormat?.loudnessDb == null) loudnessDb else null,
+                                            mediaItem = mediaItem,
+                                            lastModified = if (currentFormat?.lastModified == null) matchedFormat?.lastModified else null
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
-                } else {
-                    format = currentFormat
                 }
             }
         }
@@ -135,79 +179,134 @@ fun StatsForNerds(
                 .background(colorPalette.overlay)
                 .fillMaxSize()
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(all = 16.dp)
             ) {
-                Column(horizontalAlignment = Alignment.End) {
-                    BasicText(
-                        text = "Id",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = "Itag",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = "Bitrate",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = "Size",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = "Cached",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = "Loudness",
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        BasicText(
+                            text = "Id",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = "Itag",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = "Bitrate",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = "Size",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = "Cached",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = "Loudness",
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                    }
+
+                    Column {
+                        BasicText(
+                            text = mediaId,
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = format?.itag?.toString() ?: "Unknown",
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = format?.bitrate?.let { "${it / 1000} kbps" } ?: "Unknown",
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = format?.contentLength
+                                ?.let { Formatter.formatShortFileSize(context, it) } ?: "Unknown",
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = buildString {
+                                append(Formatter.formatShortFileSize(context, cachedBytes))
+
+                                format?.contentLength?.takeIf { it > 0L }?.let {
+                                    append(" (${(cachedBytes.toFloat() / it * 100).roundToInt()}%)")
+                                }
+                            },
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        BasicText(
+                            text = format?.loudnessDb?.let { "%.2f dB".format(it) } ?: "Unknown",
+                            maxLines = 1,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                    }
                 }
 
-                Column {
-                    BasicText(
-                        text = mediaId,
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = format?.itag?.toString() ?: "Unknown",
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = format?.bitrate?.let { "${it / 1000} kbps" } ?: "Unknown",
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = format?.contentLength
-                            ?.let { Formatter.formatShortFileSize(context, it) } ?: "Unknown",
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = buildString {
-                            append(Formatter.formatShortFileSize(context, cachedBytes))
-
-                            format?.contentLength?.let {
-                                append(" (${(cachedBytes.toFloat() / it * 100).roundToInt()}%)")
-                            }
-                        },
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
-                    BasicText(
-                        text = format?.loudnessDb?.let { "%.2f dB".format(it) } ?: "Unknown",
-                        maxLines = 1,
-                        style = typography.xs.medium.color(colorPalette.onOverlay)
-                    )
+                playerError?.let { error ->
+                    val (errorSummary, causeSummary) = formatPlaybackErrorDetails(error)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BasicText(
+                            text = "Error: $errorSummary",
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            style = typography.xs.medium.color(colorPalette.onOverlay)
+                        )
+                        causeSummary?.let { cause ->
+                            BasicText(
+                                text = "Cause: $cause",
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                style = typography.xs.medium.color(colorPalette.onOverlay)
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun formatPlaybackErrorDetails(error: PlaybackException): Pair<String, String?> {
+    val summary = buildString {
+        append(error.errorCodeName)
+        error.message?.takeIf { it.isNotBlank() }?.let { message ->
+            append(": ")
+            append(message)
+        }
+    }
+    val causeChain = generateSequence(error.cause) { it.cause }
+        .take(4)
+        .map { cause ->
+            val name = cause.javaClass.simpleName.ifBlank { "Throwable" }
+            val httpSuffix = if (cause is HttpDataSource.InvalidResponseCodeException) {
+                " HTTP ${cause.responseCode}"
+            } else {
+                ""
+            }
+            val msg = cause.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+            "$name$httpSuffix$msg"
+        }
+        .joinToString(" -> ")
+        .takeIf { it.isNotBlank() }
+
+    return summary to causeChain
 }

@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE
 import android.os.Parcel
 import androidx.annotation.OptIn
 import androidx.core.database.getFloatOrNull
+import androidx.core.database.getLongOrNull
+import androidx.core.database.getStringOrNull
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.room.AutoMigration
@@ -28,6 +30,7 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
 import androidx.room.Upsert
+import androidx.room.withTransaction
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -55,8 +58,13 @@ import it.vfsfitvnm.vimusic.models.SongAlbumMap
 import it.vfsfitvnm.vimusic.models.SongArtistMap
 import it.vfsfitvnm.vimusic.models.SongPlaylistMap
 import it.vfsfitvnm.vimusic.models.SortedSongPlaylistMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.jvm.Throws
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
 @Dao
 interface Database {
@@ -143,6 +151,12 @@ interface Database {
 
     @Query("SELECT * FROM Lyrics WHERE songId = :songId")
     fun lyrics(songId: String): Flow<Lyrics?>
+
+    @Query("SELECT * FROM Lyrics WHERE songId = :songId")
+    fun lyricsOnce(songId: String): Lyrics?
+
+    @Query("DELETE FROM Lyrics WHERE songId = :songId")
+    fun deleteLyrics(songId: String)
 
     @Query("SELECT * FROM Artist WHERE id = :id")
     fun artist(id: String): Flow<Artist?>
@@ -281,7 +295,7 @@ interface Database {
     fun format(songId: String): Flow<Format?>
 
     @Transaction
-    @Query("SELECT Song.*, contentLength FROM Song JOIN Format ON id = songId WHERE contentLength IS NOT NULL AND totalPlayTimeMs > 0 ORDER BY Song.ROWID DESC")
+    @Query("SELECT Song.*, contentLength FROM Song LEFT JOIN Format ON id = songId WHERE totalPlayTimeMs > 0 ORDER BY Song.ROWID DESC")
     fun songsWithContentLength(): Flow<List<SongWithContentLength>>
 
     @Query("""
@@ -307,14 +321,14 @@ interface Database {
     @Query("SELECT * FROM Song WHERE title LIKE :query OR artistsText LIKE :query")
     fun search(query: String): Flow<List<Song>>
 
-    @Query("SELECT albumId AS id, NULL AS name FROM SongAlbumMap WHERE songId = :songId")
-    fun songAlbumInfo(songId: String): Info
+    @Query("SELECT albumId AS id, NULL AS name FROM SongAlbumMap WHERE songId = :songId LIMIT 1")
+    fun songAlbumInfo(songId: String): Info?
 
     @Query("SELECT id, name FROM Artist LEFT JOIN SongArtistMap ON id = artistId WHERE songId = :songId")
     fun songArtistInfo(songId: String): List<Info>
 
     @Transaction
-    @Query("SELECT Song.* FROM Event JOIN Song ON Song.id = songId GROUP BY songId ORDER BY SUM(CAST(playTime AS REAL) / (((:now - timestamp) / 86400000) + 1)) DESC LIMIT 1")
+    @Query("SELECT Song.* FROM Event JOIN Song ON Song.id = songId GROUP BY songId ORDER BY SUM(CAST(playTime AS REAL) / MAX(((:now - timestamp) / 86400000) + 1, 1)) DESC LIMIT 1")
     @RewriteQueriesToDropUnusedColumns
     fun trending(now: Long = System.currentTimeMillis()): Flow<Song?>
 
@@ -331,8 +345,105 @@ interface Database {
     @Throws(SQLException::class)
     fun insert(event: Event)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    fun insert(format: Format)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertFormatIgnore(format: Format): Long
+
+    @Query(
+        """
+        UPDATE Format SET
+            itag = COALESCE(:itag, itag),
+            mimeType = COALESCE(:mimeType, mimeType),
+            bitrate = COALESCE(:bitrate, bitrate),
+            contentLength = COALESCE(:contentLength, contentLength),
+            lastModified = COALESCE(:lastModified, lastModified),
+            loudnessDb = COALESCE(:loudnessDb, loudnessDb)
+        WHERE songId = :songId
+        """
+    )
+    fun updateFormatMetadata(
+        songId: String,
+        itag: Int? = null,
+        mimeType: String? = null,
+        bitrate: Long? = null,
+        contentLength: Long? = null,
+        lastModified: Long? = null,
+        loudnessDb: Float? = null
+    ): Int
+
+    @Transaction
+    fun upsertFormatMetadata(
+        songId: String,
+        itag: Int?,
+        mimeType: String?,
+        bitrate: Long?,
+        contentLength: Long?,
+        loudnessDb: Float?,
+        mediaItem: MediaItem? = null,
+        lastModified: Long? = null
+    ) {
+        if (songId.isBlank()) return
+
+        if (mediaItem != null && mediaItem.mediaId == songId) {
+            insert(mediaItem)
+        } else {
+            insert(
+                Song(
+                    id = songId,
+                    title = mediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: "",
+                    artistsText = mediaItem?.mediaMetadata?.artist?.toString(),
+                    durationText = mediaItem?.mediaMetadata?.extras?.getString("durationText"),
+                    thumbnailUrl = mediaItem?.mediaMetadata?.artworkUri?.toString()
+                )
+            )
+        }
+
+        val updated = updateFormatMetadata(
+            songId = songId,
+            itag = itag,
+            mimeType = mimeType,
+            bitrate = bitrate,
+            contentLength = contentLength,
+            lastModified = lastModified,
+            loudnessDb = loudnessDb
+        )
+        if (updated == 0) {
+            val inserted = insertFormatIgnore(
+                Format(
+                    songId = songId,
+                    itag = itag,
+                    mimeType = mimeType,
+                    bitrate = bitrate,
+                    contentLength = contentLength,
+                    lastModified = lastModified,
+                    loudnessDb = loudnessDb
+                )
+            )
+            if (inserted == -1L) {
+                updateFormatMetadata(
+                    songId = songId,
+                    itag = itag,
+                    mimeType = mimeType,
+                    bitrate = bitrate,
+                    contentLength = contentLength,
+                    lastModified = lastModified,
+                    loudnessDb = loudnessDb
+                )
+            }
+        }
+    }
+
+    @Transaction
+    fun insert(format: Format) {
+        upsertFormatMetadata(
+            songId = format.songId,
+            itag = format.itag,
+            mimeType = format.mimeType,
+            bitrate = format.bitrate,
+            contentLength = format.contentLength,
+            loudnessDb = format.loudnessDb,
+            lastModified = format.lastModified
+        )
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(searchQuery: SearchQuery)
@@ -361,36 +472,68 @@ interface Database {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(artists: List<Artist>, songArtistMaps: List<SongArtistMap>)
 
+    @Query(
+        """
+        UPDATE Song SET
+            title = CASE WHEN title = '' AND :title != '' THEN :title ELSE title END,
+            artistsText = COALESCE(artistsText, :artistsText),
+            durationText = COALESCE(durationText, :durationText),
+            thumbnailUrl = COALESCE(thumbnailUrl, :thumbnailUrl)
+        WHERE id = :id
+        """
+    )
+    fun fillMissingSongMetadata(
+        id: String,
+        title: String,
+        artistsText: String?,
+        durationText: String?,
+        thumbnailUrl: String?
+    ): Int
+
     @Transaction
     fun insert(mediaItem: MediaItem, block: (Song) -> Song = { it }) {
         val song = Song(
             id = mediaItem.mediaId,
-            title = mediaItem.mediaMetadata.title!!.toString(),
+            title = mediaItem.mediaMetadata.title?.toString().orEmpty(),
             artistsText = mediaItem.mediaMetadata.artist?.toString(),
             durationText = mediaItem.mediaMetadata.extras?.getString("durationText"),
             thumbnailUrl = mediaItem.mediaMetadata.artworkUri?.toString()
-        ).let(block).also { song ->
-            if (insert(song) == -1L) return
-        }
+        ).let(block)
 
-        mediaItem.mediaMetadata.extras?.getString("albumId")?.let { albumId ->
-            insert(
-                Album(id = albumId, title = mediaItem.mediaMetadata.albumTitle?.toString()),
-                SongAlbumMap(songId = song.id, albumId = albumId, position = null)
+        if (insert(song) == -1L) {
+            fillMissingSongMetadata(
+                id = song.id,
+                title = song.title,
+                artistsText = song.artistsText,
+                durationText = song.durationText,
+                thumbnailUrl = song.thumbnailUrl
             )
         }
+
+        mediaItem.mediaMetadata.extras?.getString("albumId")
+            ?.takeIf { it.isNotBlank() && it != "null" }
+            ?.let { albumId ->
+                insert(
+                    Album(id = albumId, title = mediaItem.mediaMetadata.albumTitle?.toString()),
+                    SongAlbumMap(songId = song.id, albumId = albumId, position = null)
+                )
+            }
 
         mediaItem.mediaMetadata.extras?.getStringArrayList("artistNames")?.let { artistNames ->
             mediaItem.mediaMetadata.extras?.getStringArrayList("artistIds")?.let { artistIds ->
                 if (artistNames.size == artistIds.size) {
-                    insert(
-                        artistNames.mapIndexed { index, artistName ->
-                            Artist(id = artistIds[index], name = artistName)
-                        },
-                        artistIds.map { artistId ->
-                            SongArtistMap(songId = song.id, artistId = artistId)
-                        }
-                    )
+                    val validArtists = artistNames.zip(artistIds)
+                        .filter { (_, artistId) -> artistId.isNotBlank() && artistId != "null" }
+                    if (validArtists.isNotEmpty()) {
+                        insert(
+                            validArtists.map { (artistName, artistId) ->
+                                Artist(id = artistId, name = artistName)
+                            },
+                            validArtists.map { (_, artistId) ->
+                                SongArtistMap(songId = song.id, artistId = artistId)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -452,7 +595,7 @@ interface Database {
     views = [
         SortedSongPlaylistMap::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -482,18 +625,22 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
     companion object {
         lateinit var Instance: DatabaseInitializer
 
-        context(Context)
-        operator fun invoke() {
+        operator fun invoke(context: Context) {
             if (!::Instance.isInitialized) {
-                Instance = Room
-                    .databaseBuilder(this@Context, DatabaseInitializer::class.java, "data.db")
-                    .addMigrations(
-                        From8To9Migration(),
-                        From10To11Migration(),
-                        From14To15Migration(),
-                        From22To23Migration()
-                    )
-                    .build()
+                synchronized(this) {
+                    if (!::Instance.isInitialized) {
+                        Instance = Room
+                            .databaseBuilder(context.applicationContext, DatabaseInitializer::class.java, "data.db")
+                            .addMigrations(
+                                From8To9Migration(),
+                                From10To11Migration(),
+                                From14To15Migration(),
+                                From22To23Migration(),
+                                From23To24Migration()
+                            )
+                            .build()
+                    }
+                }
             }
         }
     }
@@ -506,20 +653,19 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
 
     class From8To9Migration : Migration(8, 9) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            db.query(SimpleSQLiteQuery("SELECT DISTINCT browseId, text, Info.id FROM Info JOIN Song ON Info.id = Song.albumId;"))
+            db.query(SimpleSQLiteQuery("SELECT DISTINCT browseId, text, Info.id FROM Info JOIN Song ON Info.id = Song.albumId WHERE browseId IS NOT NULL;"))
                 .use { cursor ->
                     val albumValues = ContentValues(2)
                     while (cursor.moveToNext()) {
-                        albumValues.put("id", cursor.getString(0))
-                        albumValues.put("title", cursor.getString(1))
+                        val browseId = cursor.getStringOrNull(0) ?: continue
+                        albumValues.clear()
+                        albumValues.put("id", browseId)
+                        albumValues.put("title", cursor.getStringOrNull(1))
                         db.insert("Album", CONFLICT_IGNORE, albumValues)
 
                         db.execSQL(
-                            "UPDATE Song SET albumId = '${cursor.getString(0)}' WHERE albumId = ${
-                                cursor.getLong(
-                                    2
-                                )
-                            }"
+                            "UPDATE Song SET albumId = ? WHERE albumId = ?",
+                            arrayOf<Any>(browseId, cursor.getLong(2))
                         )
                     }
                 }
@@ -528,31 +674,32 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
                 .use { cursor ->
                     val songValues = ContentValues(1)
                     while (cursor.moveToNext()) {
-                        songValues.put("artistsText", cursor.getString(0))
+                        val songId = cursor.getStringOrNull(1) ?: continue
+                        songValues.clear()
+                        songValues.put("artistsText", cursor.getStringOrNull(0))
                         db.update(
                             "Song",
                             CONFLICT_IGNORE,
                             songValues,
                             "id = ?",
-                            arrayOf(cursor.getString(1))
+                            arrayOf(songId)
                         )
                     }
                 }
 
-            db.query(SimpleSQLiteQuery("SELECT browseId, text, Info.id FROM Info JOIN SongWithAuthors ON Info.id = SongWithAuthors.authorInfoId WHERE browseId NOT NULL;"))
+            db.query(SimpleSQLiteQuery("SELECT browseId, text, Info.id FROM Info JOIN SongWithAuthors ON Info.id = SongWithAuthors.authorInfoId WHERE browseId IS NOT NULL;"))
                 .use { cursor ->
                     val artistValues = ContentValues(2)
                     while (cursor.moveToNext()) {
-                        artistValues.put("id", cursor.getString(0))
-                        artistValues.put("name", cursor.getString(1))
+                        val browseId = cursor.getStringOrNull(0) ?: continue
+                        artistValues.clear()
+                        artistValues.put("id", browseId)
+                        artistValues.put("name", cursor.getStringOrNull(1))
                         db.insert("Artist", CONFLICT_IGNORE, artistValues)
 
                         db.execSQL(
-                            "UPDATE SongWithAuthors SET authorInfoId = '${cursor.getString(0)}' WHERE authorInfoId = ${
-                                cursor.getLong(
-                                    2
-                                )
-                            }"
+                            "UPDATE SongWithAuthors SET authorInfoId = ? WHERE authorInfoId = ?",
+                            arrayOf<Any>(browseId, cursor.getLong(2))
                         )
                     }
                 }
@@ -593,9 +740,11 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
                 .use { cursor ->
                     val formatValues = ContentValues(3)
                     while (cursor.moveToNext()) {
-                        formatValues.put("songId", cursor.getString(0))
+                        val songId = cursor.getStringOrNull(0) ?: continue
+                        formatValues.clear()
+                        formatValues.put("songId", songId)
                         formatValues.put("loudnessDb", cursor.getFloatOrNull(1))
-                        formatValues.put("contentLength", cursor.getFloatOrNull(2))
+                        formatValues.put("contentLength", cursor.getLongOrNull(2))
                         db.insert("Format", CONFLICT_IGNORE, formatValues)
                     }
                 }
@@ -623,12 +772,14 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("CREATE TABLE IF NOT EXISTS Lyrics (`songId` TEXT NOT NULL, `fixed` TEXT, `synced` TEXT, PRIMARY KEY(`songId`), FOREIGN KEY(`songId`) REFERENCES `Song`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
 
-            db.query(SimpleSQLiteQuery("SELECT id, lyrics, synchronizedLyrics FROM Song;")).use { cursor ->
+            db.query(SimpleSQLiteQuery("SELECT id, lyrics, synchronizedLyrics FROM Song WHERE lyrics IS NOT NULL OR synchronizedLyrics IS NOT NULL;")).use { cursor ->
                 val lyricsValues = ContentValues(3)
                 while (cursor.moveToNext()) {
-                    lyricsValues.put("songId", cursor.getString(0))
-                    lyricsValues.put("fixed", cursor.getString(1))
-                    lyricsValues.put("synced", cursor.getString(2))
+                    val songId = cursor.getStringOrNull(0) ?: continue
+                    lyricsValues.clear()
+                    lyricsValues.put("songId", songId)
+                    lyricsValues.put("fixed", cursor.getStringOrNull(1))
+                    lyricsValues.put("synced", cursor.getStringOrNull(2))
                     db.insert("Lyrics", CONFLICT_IGNORE, lyricsValues)
                 }
             }
@@ -639,35 +790,57 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
             db.execSQL("ALTER TABLE Song_new RENAME TO Song;")
         }
     }
+
+    class From23To24Migration : Migration(23, 24) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DELETE FROM SongAlbumMap WHERE albumId = 'null'")
+            db.execSQL("DELETE FROM Album WHERE id = 'null'")
+            db.execSQL("DELETE FROM Lyrics WHERE fixed IS NULL AND synced IS NULL")
+            db.execSQL(
+                "UPDATE Format SET contentLength = CASE WHEN contentLength IS NULL OR contentLength < 0 THEN NULL ELSE CAST(ROUND(contentLength) AS INTEGER) END WHERE typeof(contentLength) = 'real'"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `QueuedMediaItem_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `mediaItem` BLOB, `position` INTEGER)"
+            )
+            db.execSQL(
+                "INSERT INTO QueuedMediaItem_new (id, mediaItem, position) SELECT id, mediaItem, position FROM QueuedMediaItem"
+            )
+            db.execSQL("DROP TABLE QueuedMediaItem")
+            db.execSQL("ALTER TABLE QueuedMediaItem_new RENAME TO QueuedMediaItem")
+        }
+    }
 }
 
 @OptIn(UnstableApi::class)
-@TypeConverters
 object Converters {
     @TypeConverter
     fun mediaItemFromByteArray(value: ByteArray?): MediaItem? {
-        return value?.let { byteArray ->
-            runCatching {
-                val parcel = Parcel.obtain()
-                parcel.unmarshall(byteArray, 0, byteArray.size)
+        if (value == null || value.isEmpty()) return null
+        return runCatching {
+            val parcel = Parcel.obtain()
+            try {
+                parcel.unmarshall(value, 0, value.size)
                 parcel.setDataPosition(0)
                 val bundle = parcel.readBundle(MediaItem::class.java.classLoader)
-                parcel.recycle()
-
                 bundle?.let(MediaItem::fromBundle)
-            }.getOrNull()
-        }
+            } finally {
+                parcel.recycle()
+            }
+        }.getOrNull()
     }
 
     @TypeConverter
     fun mediaItemToByteArray(mediaItem: MediaItem?): ByteArray? {
         return mediaItem?.toBundle()?.let { persistableBundle ->
-            val parcel = Parcel.obtain()
-            parcel.writeBundle(persistableBundle)
-            val bytes = parcel.marshall()
-            parcel.recycle()
-
-            bytes
+            runCatching {
+                val parcel = Parcel.obtain()
+                try {
+                    parcel.writeBundle(persistableBundle)
+                    parcel.marshall()
+                } finally {
+                    parcel.recycle()
+                }
+            }.getOrNull()
         }
     }
 }
@@ -675,13 +848,28 @@ object Converters {
 val Database.internal: RoomDatabase
     get() = DatabaseInitializer.Instance
 
-fun query(block: () -> Unit) = DatabaseInitializer.Instance.queryExecutor.execute(block)
+val queueDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+internal val databaseLock = ReentrantLock()
+
+fun query(block: () -> Unit) = DatabaseInitializer.Instance.queryExecutor.execute {
+    databaseLock.withLock(block)
+}
 
 fun transaction(block: () -> Unit) = with(DatabaseInitializer.Instance) {
     transactionExecutor.execute {
-        runInTransaction(block)
+        databaseLock.withLock {
+            runInTransaction(block)
+        }
     }
 }
+
+suspend fun <T> databaseTransaction(block: suspend () -> T): T =
+    withContext(queueDispatcher) {
+        DatabaseInitializer.Instance.withTransaction {
+            block()
+        }
+    }
 
 val RoomDatabase.path: String?
     get() = openHelper.writableDatabase.path

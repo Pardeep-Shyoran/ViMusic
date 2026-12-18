@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.builtinplaylist
 
+import androidx.annotation.OptIn
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -20,6 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.ContentMetadata
 import it.vfsfitvnm.compose.persist.persistList
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
@@ -28,6 +32,7 @@ import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.enums.BuiltInPlaylist
 import it.vfsfitvnm.vimusic.models.Song
 import it.vfsfitvnm.vimusic.models.SongWithContentLength
+import it.vfsfitvnm.vimusic.query
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
@@ -46,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
+@OptIn(UnstableApi::class)
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
 @Composable
@@ -56,7 +62,7 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
 
     var songs by persistList<Song>("${builtInPlaylist.name}/songs")
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(builtInPlaylist, binder) {
         when (builtInPlaylist) {
             BuiltInPlaylist.Favorites -> Database
                 .favorites()
@@ -65,10 +71,29 @@ fun BuiltInPlaylistSongs(builtInPlaylist: BuiltInPlaylist) {
                 .songsWithContentLength()
                 .flowOn(Dispatchers.IO)
                 .map { songs ->
-                    songs.filter { song ->
-                        song.contentLength?.let {
-                            binder?.cache?.isCached(song.song.id, 0, song.contentLength)
-                        } ?: false
+                    val cache = binder?.cache ?: return@map emptyList()
+                    songs.filter { item ->
+                        val songId = item.song.id
+                        val cacheLength = ContentMetadata.getContentLength(cache.getContentMetadata(songId))
+                            .takeIf { it != C.LENGTH_UNSET.toLong() && it > 0L }
+                        val formatLength = item.contentLength?.takeIf { it > 0L }
+                        val targetLength = cacheLength ?: formatLength ?: return@filter false
+                        val isFullyCached = cache.isCached(songId, 0, targetLength)
+
+                        if (isFullyCached && item.contentLength == null && cacheLength != null) {
+                            query {
+                                Database.upsertFormatMetadata(
+                                    songId = songId,
+                                    itag = null,
+                                    mimeType = null,
+                                    bitrate = null,
+                                    contentLength = cacheLength,
+                                    loudnessDb = null
+                                )
+                            }
+                        }
+
+                        isFullyCached
                     }.map(SongWithContentLength::song)
                 }
         }.collect { songs = it }
