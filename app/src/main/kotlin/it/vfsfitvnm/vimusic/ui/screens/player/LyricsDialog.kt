@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaMetadata
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.valentinilk.shimmer.shimmer
 import it.vfsfitvnm.kugou.KuGou
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
