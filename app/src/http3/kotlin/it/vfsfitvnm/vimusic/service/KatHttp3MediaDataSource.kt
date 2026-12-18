@@ -614,7 +614,7 @@ class KatHttp3MediaDataSource(
         }
     }
 
-    private sealed interface StreamItem {
+    internal sealed interface StreamItem {
         data class Body(val bytes: ByteArray) : StreamItem
         data class Failure(val error: IOException) : StreamItem
         data object End : StreamItem
