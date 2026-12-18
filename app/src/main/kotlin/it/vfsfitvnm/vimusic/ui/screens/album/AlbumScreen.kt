@@ -16,6 +16,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.room.withTransaction
 import com.valentinilk.shimmer.shimmer
 import it.vfsfitvnm.compose.persist.PersistMapCleanup
 import it.vfsfitvnm.compose.persist.persist
@@ -25,9 +26,11 @@ import it.vfsfitvnm.innertube.requests.albumPage
 import it.vfsfitvnm.compose.routing.RouteHandler
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.R
+import it.vfsfitvnm.vimusic.internal
 import it.vfsfitvnm.vimusic.models.Album
 import it.vfsfitvnm.vimusic.models.SongAlbumMap
 import it.vfsfitvnm.vimusic.query
+import it.vfsfitvnm.vimusic.queueDispatcher
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
 import it.vfsfitvnm.vimusic.ui.components.themed.HeaderIconButton
 import it.vfsfitvnm.vimusic.ui.components.themed.HeaderPlaceholder
@@ -60,7 +63,9 @@ fun AlbumScreen(browseId: String) {
 
     PersistMapCleanup(tagPrefix = "album/$browseId/")
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(browseId) {
+        if (browseId.isBlank() || browseId == "null") return@LaunchedEffect
+
         Database
             .album(browseId)
             .combine(snapshotFlow { tabIndex }) { album, tabIndex -> album to tabIndex }
@@ -68,26 +73,28 @@ fun AlbumScreen(browseId: String) {
                 album = currentAlbum
 
                 if (albumPage == null && (currentAlbum?.timestamp == null || tabIndex == 1)) {
-                    withContext(Dispatchers.IO) {
-                        Innertube.albumPage(BrowseBody(browseId = browseId))
-                            ?.onSuccess { currentAlbumPage ->
-                                albumPage = currentAlbumPage
-
+                    val fetchedPage = withContext(Dispatchers.IO) {
+                        Innertube.albumPage(BrowseBody(browseId = browseId))?.getOrNull()
+                    }
+                    if (fetchedPage != null) {
+                        albumPage = fetchedPage
+                        withContext(queueDispatcher) {
+                            Database.internal.withTransaction {
                                 Database.clearAlbum(browseId)
 
                                 Database.upsert(
                                     Album(
                                         id = browseId,
-                                        title = currentAlbumPage.title,
-                                        thumbnailUrl = currentAlbumPage.thumbnail?.url,
-                                        year = currentAlbumPage.year,
-                                        authorsText = currentAlbumPage.authors
+                                        title = fetchedPage.title,
+                                        thumbnailUrl = fetchedPage.thumbnail?.url,
+                                        year = fetchedPage.year,
+                                        authorsText = fetchedPage.authors
                                             ?.joinToString("") { it.name ?: "" },
-                                        shareUrl = currentAlbumPage.url,
+                                        shareUrl = fetchedPage.url,
                                         timestamp = System.currentTimeMillis(),
-                                        bookmarkedAt = album?.bookmarkedAt
+                                        bookmarkedAt = currentAlbum?.bookmarkedAt ?: album?.bookmarkedAt
                                     ),
-                                    currentAlbumPage
+                                    fetchedPage
                                         .songsPage
                                         ?.items
                                         ?.map(Innertube.SongItem::asMediaItem)
@@ -101,8 +108,8 @@ fun AlbumScreen(browseId: String) {
                                         } ?: emptyList()
                                 )
                             }
+                        }
                     }
-
                 }
             }
     }

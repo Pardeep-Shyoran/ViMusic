@@ -3,16 +3,18 @@ package it.vfsfitvnm.vimusic.service
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import androidx.core.graphics.applyCanvas
-import coil.imageLoader
-import coil.request.Disposable
-import coil.request.ImageRequest
+import androidx.core.graphics.createBitmap
+import coil3.imageLoader
+import coil3.request.Disposable
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
 import it.vfsfitvnm.vimusic.utils.thumbnail
 
-context(Context)
 class BitmapProvider(
+    private val context: Context,
     bitmapSize: Int,
     private val colorProvider: (isSystemInDarkMode: Boolean) -> Int
 ) {
@@ -43,17 +45,16 @@ class BitmapProvider(
     }
 
     fun setDefaultBitmap(): Boolean {
-        val isSystemInDarkMode = resources.configuration.uiMode and
-                Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val isSystemInDarkMode = context.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
         if (::defaultBitmap.isInitialized && isSystemInDarkMode == lastIsSystemInDarkMode) return false
 
         lastIsSystemInDarkMode = isSystemInDarkMode
 
-        defaultBitmap =
-            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).applyCanvas {
-                drawColor(colorProvider(isSystemInDarkMode))
-            }
+        defaultBitmap = createBitmap(size, size, Bitmap.Config.ARGB_8888).applyCanvas {
+            drawColor(colorProvider(isSystemInDarkMode))
+        }
 
         return lastBitmap == null
     }
@@ -83,8 +84,9 @@ class BitmapProvider(
         lastBitmap = null
         completedUri = null
 
-        lastEnqueued = applicationContext.imageLoader.enqueue(
-            ImageRequest.Builder(applicationContext)
+        val appContext = context.applicationContext
+        lastEnqueued = appContext.imageLoader.enqueue(
+            ImageRequest.Builder(appContext)
                 .data(uri.thumbnail(size))
                 .size(size)
                 .allowHardware(false)
@@ -98,7 +100,7 @@ class BitmapProvider(
                     },
                     onSuccess = { _, result ->
                         if (lastUri != uri) return@listener
-                        lastBitmap = (result.drawable as? BitmapDrawable)?.bitmap
+                        lastBitmap = result.image.run { toBitmap(width, height) }
                         completedUri = uri
                         onDone(bitmap)
                         listener?.invoke(lastBitmap)

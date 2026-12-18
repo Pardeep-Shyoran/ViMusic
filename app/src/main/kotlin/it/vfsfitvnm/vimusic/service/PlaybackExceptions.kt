@@ -2,12 +2,27 @@ package it.vfsfitvnm.vimusic.service
 
 import androidx.media3.common.PlaybackException
 
-class PlayableFormatNotFoundException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
+class PlayableFormatNotFoundException(
+    message: String? = null,
+    cause: Throwable? = null
+) : PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)
 
-class UnplayableException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
+class UnplayableException(
+    message: String? = null,
+    cause: Throwable? = null
+) : PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)
 
-class LoginRequiredException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
+class LoginRequiredException(
+    message: String? = null,
+    cause: Throwable? = null
+) : PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)
 
-class VideoIdMismatchException : PlaybackException(null, null, ERROR_CODE_REMOTE_ERROR)
+class VideoIdMismatchException(
+    message: String? = null,
+    cause: Throwable? = null
+) : PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)
 
-class RemotePlaybackException(message: String?) : PlaybackException(message, null, ERROR_CODE_REMOTE_ERROR)
+class RemotePlaybackException(
+    message: String? = null,
+    cause: Throwable? = null
+) : PlaybackException(message, cause, ERROR_CODE_REMOTE_ERROR)

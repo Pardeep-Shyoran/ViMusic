@@ -63,23 +63,23 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
     ) {
         globalRoutes()
 
-        settingsRoute {
+        settingsRoute(this) {
             SettingsScreen()
         }
 
-        localPlaylistRoute { playlistId ->
+        localPlaylistRoute(this) { playlistId ->
             LocalPlaylistScreen(
                 playlistId = playlistId ?: error("playlistId cannot be null")
             )
         }
 
-        builtInPlaylistRoute { builtInPlaylist ->
+        builtInPlaylistRoute(this) { builtInPlaylist ->
             BuiltInPlaylistScreen(
                 builtInPlaylist = builtInPlaylist
             )
         }
 
-        searchResultRoute { query ->
+        searchResultRoute(this) { query ->
             SearchResultScreen(
                 query = query,
                 onSearchAgain = {
@@ -88,7 +88,7 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
             )
         }
 
-        searchRoute { initialTextInput ->
+        searchRoute(this) { initialTextInput ->
             val context = LocalContext.current
 
             SearchScreen(

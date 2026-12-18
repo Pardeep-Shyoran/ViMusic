@@ -273,7 +273,7 @@ fun LocalPlaylistSongs(
                                     }
                             }
                         )
-                        .animateItemPlacement(reorderingState = reorderingState)
+                        .animateItemPlacement(scope = this, reorderingState = reorderingState)
                         .draggedItem(reorderingState = reorderingState, index = index)
                 )
             }

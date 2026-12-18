@@ -18,8 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import coil.Coil
-import coil.annotation.ExperimentalCoilApi
+import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.enums.CoilDiskCacheMaxSize
@@ -62,7 +62,7 @@ fun CacheSettings() {
 
         SettingsDescription(text = "When the cache runs out of space, the resources that haven't been accessed for the longest time are cleared")
 
-        Coil.imageLoader(context).diskCache?.let { diskCache ->
+        SingletonImageLoader.get(context).diskCache?.let { diskCache ->
             val diskCacheSize = remember(diskCache) {
                 diskCache.size
             }

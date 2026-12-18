@@ -56,6 +56,8 @@ const val autoQueueRadioKey = "autoQueueRadio"
 const val autoPipOnLeaveKey = "autoPipOnLeave"
 const val pipShowLyricsKey = "pipShowLyrics"
 const val fullScreenLockscreenPlayerKey = "fullScreenLockscreenPlayer"
+const val poTokenEnabledKey = "poTokenEnabled"
+const val http3EnabledKey = "http3Enabled"
 
 inline fun <reified T : Enum<T>> SharedPreferences.getEnum(
     key: String,

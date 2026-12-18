@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.SharedPreferences
-import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -103,10 +102,12 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
-import coil.compose.AsyncImage
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.compose.AsyncImage
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.valentinilk.shimmer.LocalShimmerTheme
 import com.valentinilk.shimmer.defaultShimmerTheme
 import it.vfsfitvnm.vimusic.Database
@@ -326,7 +327,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
                             .allowHardware(false)
                             .build()
                         val result = context.imageLoader.execute(request)
-                        val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                        val bitmap = (result as? SuccessResult)?.image?.toBitmap()
                         bitmap?.let { dynamicColorPaletteOf(it, isDark = true) }
                     }
                 } else {

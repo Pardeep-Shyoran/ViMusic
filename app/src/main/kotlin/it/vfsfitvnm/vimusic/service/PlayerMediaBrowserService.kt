@@ -1,24 +1,33 @@
 package it.vfsfitvnm.vimusic.service
 
-import android.media.MediaDescription as BrowserMediaDescription
-import android.media.browse.MediaBrowser.MediaItem as BrowserMediaItem
 import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.ServiceConnection
-import android.media.session.MediaSession
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Bundle
+import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import android.os.Process
-import android.service.media.MediaBrowserService
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.core.os.bundleOf
-import androidx.media3.common.Player
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.models.Album
@@ -26,265 +35,615 @@ import it.vfsfitvnm.vimusic.models.PlaylistPreview
 import it.vfsfitvnm.vimusic.models.Song
 import it.vfsfitvnm.vimusic.models.SongWithContentLength
 import it.vfsfitvnm.vimusic.utils.asMediaItem
-import it.vfsfitvnm.vimusic.utils.forcePlayAtIndex
-import it.vfsfitvnm.vimusic.utils.forceSeekToNext
-import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
 import it.vfsfitvnm.vimusic.utils.intent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.xmlpull.v1.XmlPullParser
+import java.security.MessageDigest
+
+internal fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.joinToString(separator = "") { "%02x".format(it) }
+}
+
+internal fun parseAllowedMediaBrowserCallers(parser: XmlPullParser): Map<String, Set<String>> {
+    val allowed = mutableMapOf<String, MutableSet<String>>()
+    var eventType = parser.eventType
+    while (eventType != XmlPullParser.END_DOCUMENT) {
+        if (eventType == XmlPullParser.START_TAG && parser.name == "signing_certificate") {
+            val pkg = parser.getAttributeValue(null, "package")?.trim().orEmpty()
+            val sha256 = parser.getAttributeValue(null, "sha256")
+                ?.replace(":", "")
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
+            if (pkg.isNotEmpty() && sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' }) {
+                allowed.getOrPut(pkg) { mutableSetOf() }.add(sha256)
+            }
+        }
+        eventType = parser.next()
+    }
+    return allowed.mapValues { (_, digests) -> digests.toSet() }
+}
+
+internal fun isCallerAllowedByDigest(
+    packageName: String,
+    packagesForUid: Array<out String>?,
+    signingCertDigests: Collection<String>,
+    allowedCallers: Map<String, Set<String>>
+): Boolean {
+    val expectedDigests = allowedCallers[packageName] ?: return false
+    if (packagesForUid == null || packageName !in packagesForUid) return false
+    return signingCertDigests.any { it.lowercase() in expectedDigests }
+}
 
 @OptIn(UnstableApi::class)
-class PlayerMediaBrowserService : MediaBrowserService(), ServiceConnection {
-    private val coroutineScope = CoroutineScope(Dispatchers.IO)
+class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
+    private val serviceJob = SupervisorJob()
+    private val coroutineScope = CoroutineScope(Dispatchers.IO + serviceJob)
     private var lastSongs = emptyList<Song>()
 
     private var bound = false
+    private var playerBinder: PlayerService.Binder? = null
+    @Volatile
+    private var binderDeferred = CompletableDeferred<PlayerService.Binder>()
+
+    private lateinit var placeholderPlayer: PlaceholderPlayer
+    private var mediaLibrarySession: MediaLibrarySession? = null
+    private var allowedCallers: Map<String, Set<String>> = emptyMap()
+
+    override fun onCreate() {
+        super.onCreate()
+
+        allowedCallers = runCatching {
+            val parser = resources.getXml(R.xml.allowed_media_browser_callers)
+            try {
+                parseAllowedMediaBrowserCallers(parser)
+            } finally {
+                parser.close()
+            }
+        }.getOrDefault(emptyMap())
+
+        placeholderPlayer = PlaceholderPlayer()
+        mediaLibrarySession = MediaLibrarySession.Builder(
+            this,
+            placeholderPlayer,
+            AutoSessionCallback()
+        ).build()
+
+        bindService(intent<PlayerService>(), this, Context.BIND_AUTO_CREATE)
+    }
 
     override fun onDestroy() {
-        if (bound) {
-            unbindService(this)
+        mediaLibrarySession?.release()
+        mediaLibrarySession = null
+        if (::placeholderPlayer.isInitialized) {
+            placeholderPlayer.release()
         }
+        if (bound) {
+            runCatching { unbindService(this) }
+            bound = false
+        }
+        playerBinder = null
+        serviceJob.cancel()
         super.onDestroy()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        return if (isCallerTrusted(controllerInfo)) mediaLibrarySession else null
     }
 
     override fun onServiceConnected(className: ComponentName, service: IBinder) {
         if (service is PlayerService.Binder) {
             bound = true
-            sessionToken = service.mediaSession.sessionToken
-            service.mediaSession.setCallback(SessionCallback(service.player, service.cache))
+            playerBinder = service
+            mediaLibrarySession?.setPlayer(service.player)
+            binderDeferred.complete(service)
         }
     }
 
-    override fun onServiceDisconnected(name: ComponentName) = Unit
+    override fun onServiceDisconnected(name: ComponentName) {
+        bound = false
+        playerBinder = null
+        binderDeferred = CompletableDeferred()
+        if (::placeholderPlayer.isInitialized) {
+            mediaLibrarySession?.setPlayer(placeholderPlayer)
+        }
+    }
 
-    override fun onGetRoot(
-        clientPackageName: String,
-        clientUid: Int,
-        rootHints: Bundle?
-    ): BrowserRoot? {
-        return if (clientUid == Process.myUid()
-            || clientUid == Process.SYSTEM_UID
-            || clientPackageName == "com.google.android.projection.gearhead"
+    private fun isCallerTrusted(controller: MediaSession.ControllerInfo): Boolean {
+        if (controller.isTrusted ||
+            controller.uid == Process.myUid() ||
+            controller.uid == Process.SYSTEM_UID
         ) {
-            bindService(intent<PlayerService>(), this, Context.BIND_AUTO_CREATE)
-            BrowserRoot(
-                MediaId.root,
-                bundleOf("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT" to 1)
-            )
-        } else {
-            null
+            return true
         }
+        return isCallerCertificateAllowed(controller.packageName, controller.uid)
     }
 
-    override fun onLoadChildren(parentId: String, result: Result<MutableList<BrowserMediaItem>>) {
-        runBlocking(Dispatchers.IO) {
-            result.sendResult(
-                when (parentId) {
-                    MediaId.root -> mutableListOf(
-                        songsBrowserMediaItem,
-                        playlistsBrowserMediaItem,
-                        albumsBrowserMediaItem
-                    )
+    private fun isCallerCertificateAllowed(packageName: String, uid: Int): Boolean {
+        if (packageName.isBlank() || allowedCallers[packageName].isNullOrEmpty()) {
+            return false
+        }
 
-                    MediaId.songs -> Database
-                        .songsByPlayTimeDesc()
-                        .first()
-                        .take(30)
-                        .also { lastSongs = it }
-                        .map { it.asBrowserMediaItem }
-                        .toMutableList()
-                        .apply {
-                            if (isNotEmpty()) add(0, shuffleBrowserMediaItem)
-                        }
-
-                    MediaId.playlists -> Database
-                        .playlistPreviewsByDateAddedDesc()
-                        .first()
-                        .map { it.asBrowserMediaItem }
-                        .toMutableList()
-                        .apply {
-                            add(0, favoritesBrowserMediaItem)
-                            add(1, offlineBrowserMediaItem)
-                        }
-
-                    MediaId.albums -> Database
-                        .albumsByRowIdDesc()
-                        .first()
-                        .map { it.asBrowserMediaItem }
-                        .toMutableList()
-
-                    else -> mutableListOf()
+        val packagesForUid = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull()
+        val signingDigests = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo ?: return@runCatching emptyList()
+                val signatures = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
                 }
-            )
-        }
+                signatures?.map { sha256Hex(it.toByteArray()) }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info.signatures?.map { sha256Hex(it.toByteArray()) }.orEmpty()
+            }
+        }.getOrDefault(emptyList())
+
+        return isCallerAllowedByDigest(
+            packageName = packageName,
+            packagesForUid = packagesForUid,
+            signingCertDigests = signingDigests,
+            allowedCallers = allowedCallers
+        )
     }
 
-    private fun uriFor(@DrawableRes id: Int) = Uri.Builder()
+    private fun uriFor(@DrawableRes id: Int): Uri = Uri.Builder()
         .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
         .authority(resources.getResourcePackageName(id))
         .appendPath(resources.getResourceTypeName(id))
         .appendPath(resources.getResourceEntryName(id))
         .build()
 
+    private fun browsableItem(
+        mediaId: String,
+        title: String,
+        iconUri: Uri?,
+        mediaType: Int
+    ): MediaItem = MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtworkUri(iconUri)
+                .setIsBrowsable(true)
+                .setIsPlayable(false)
+                .setMediaType(mediaType)
+                .build()
+        )
+        .build()
+
+    private fun playableActionItem(
+        mediaId: String,
+        title: String,
+        subtitle: String? = null,
+        iconUri: Uri?,
+        mediaType: Int = MediaMetadata.MEDIA_TYPE_PLAYLIST
+    ): MediaItem = MediaItem.Builder()
+        .setMediaId(mediaId)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setArtworkUri(iconUri)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(mediaType)
+                .build()
+        )
+        .build()
+
+    private val rootLibraryMediaItem
+        get() = browsableItem(
+            mediaId = MediaId.root,
+            title = "ViMusic",
+            iconUri = uriFor(R.drawable.app_icon),
+            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+        )
+
     private val shuffleBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.shuffle)
-                .setTitle("Shuffle")
-                .setIconUri(uriFor(R.drawable.shuffle))
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
+        get() = playableActionItem(
+            mediaId = MediaId.shuffle,
+            title = "Shuffle",
+            iconUri = uriFor(R.drawable.shuffle),
+            mediaType = MediaMetadata.MEDIA_TYPE_MUSIC
         )
 
     private val songsBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.songs)
-                .setTitle("Songs")
-                .setIconUri(uriFor(R.drawable.musical_notes))
-                .build(),
-            BrowserMediaItem.FLAG_BROWSABLE
+        get() = browsableItem(
+            mediaId = MediaId.songs,
+            title = "Songs",
+            iconUri = uriFor(R.drawable.musical_notes),
+            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
         )
 
-
     private val playlistsBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.playlists)
-                .setTitle("Playlists")
-                .setIconUri(uriFor(R.drawable.playlist))
-                .build(),
-            BrowserMediaItem.FLAG_BROWSABLE
+        get() = browsableItem(
+            mediaId = MediaId.playlists,
+            title = "Playlists",
+            iconUri = uriFor(R.drawable.playlist),
+            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
         )
 
     private val albumsBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.albums)
-                .setTitle("Albums")
-                .setIconUri(uriFor(R.drawable.disc))
-                .build(),
-            BrowserMediaItem.FLAG_BROWSABLE
+        get() = browsableItem(
+            mediaId = MediaId.albums,
+            title = "Albums",
+            iconUri = uriFor(R.drawable.disc),
+            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
         )
 
     private val favoritesBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.favorites)
-                .setTitle("Favorites")
-                .setIconUri(uriFor(R.drawable.heart))
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
+        get() = playableActionItem(
+            mediaId = MediaId.favorites,
+            title = "Favorites",
+            iconUri = uriFor(R.drawable.heart),
+            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
     private val offlineBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.offline)
-                .setTitle("Offline")
-                .setIconUri(uriFor(R.drawable.airplane))
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
+        get() = playableActionItem(
+            mediaId = MediaId.offline,
+            title = "Offline",
+            iconUri = uriFor(R.drawable.airplane),
+            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
     private val Song.asBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.forSong(id))
-                .setTitle(title)
-                .setSubtitle(artistsText)
-                .setIconUri(thumbnailUrl?.toUri())
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
-        )
+        get() = MediaItem.Builder()
+            .setMediaId(MediaId.forSong(id))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artistsText)
+                    .setSubtitle(artistsText)
+                    .setArtworkUri(thumbnailUrl?.toUri())
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .build()
+            )
+            .build()
 
     private val PlaylistPreview.asBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.forPlaylist(playlist.id))
-                .setTitle(playlist.name)
-                .setSubtitle("$songCount songs")
-                .setIconUri(uriFor(R.drawable.playlist))
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
+        get() = playableActionItem(
+            mediaId = MediaId.forPlaylist(playlist.id),
+            title = playlist.name,
+            subtitle = "$songCount songs",
+            iconUri = uriFor(R.drawable.playlist),
+            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
     private val Album.asBrowserMediaItem
-        inline get() = BrowserMediaItem(
-            BrowserMediaDescription.Builder()
-                .setMediaId(MediaId.forAlbum(id))
-                .setTitle(title)
-                .setSubtitle(authorsText)
-                .setIconUri(thumbnailUrl?.toUri())
-                .build(),
-            BrowserMediaItem.FLAG_PLAYABLE
+        get() = playableActionItem(
+            mediaId = MediaId.forAlbum(id),
+            title = title ?: "",
+            subtitle = authorsText,
+            iconUri = thumbnailUrl?.toUri(),
+            mediaType = MediaMetadata.MEDIA_TYPE_ALBUM
         )
 
-    private inner class SessionCallback(private val player: Player, private val cache: Cache) :
-        MediaSession.Callback() {
-        override fun onPlay() = player.play()
-        override fun onPause() = player.pause()
-        override fun onSkipToPrevious() = player.forceSeekToPrevious()
-        override fun onSkipToNext() = player.forceSeekToNext()
-        override fun onSeekTo(pos: Long) = player.seekTo(pos)
-        override fun onSkipToQueueItem(id: Long) = player.seekToDefaultPosition(id.toInt())
+    private suspend fun resolveSongsForMediaId(
+        mediaId: String,
+        cache: Cache?
+    ): Pair<List<Song>, Int> {
+        val data = mediaId.split('/')
+        var index = 0
+        val songs = when (data.getOrNull(0)) {
+            MediaId.shuffle -> {
+                val pool = lastSongs.ifEmpty {
+                    Database.songsByPlayTimeDesc().first().take(30).also { lastSongs = it }
+                }
+                pool.shuffled()
+            }
 
-        override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
-            val data = mediaId?.split('/') ?: return
-            var index = 0
-
-            coroutineScope.launch {
-                val mediaItems = when (data.getOrNull(0)) {
-                    MediaId.shuffle -> lastSongs
-
-                    MediaId.songs ->  data
-                        .getOrNull(1)
-                        ?.let { songId ->
-                            index = lastSongs.indexOfFirst { it.id == songId }
-                            lastSongs
-                        }
-
-                    MediaId.favorites -> Database
-                        .favorites()
-                        .first()
-                        .shuffled()
-
-                    MediaId.offline -> Database
-                        .songsWithContentLength()
-                        .first()
-                        .filter { song ->
-                            song.contentLength?.let {
-                                cache.isCached(song.song.id, 0, it)
-                            } ?: false
-                        }
-                        .map(SongWithContentLength::song)
-                        .shuffled()
-
-                    MediaId.playlists -> data
-                        .getOrNull(1)
-                        ?.toLongOrNull()
-                        ?.let(Database::playlistWithSongs)
-                        ?.first()
-                        ?.songs
-                        ?.shuffled()
-
-                    MediaId.albums -> data
-                        .getOrNull(1)
-                        ?.let(Database::albumSongs)
-                        ?.first()
-
-                    else -> emptyList()
-                }?.map(Song::asMediaItem) ?: return@launch
-
-                withContext(Dispatchers.Main) {
-                    player.forcePlayAtIndex(mediaItems, index.coerceIn(0, mediaItems.size))
+            MediaId.songs -> {
+                val songId = data.getOrNull(1)
+                if (songId != null) {
+                    val pool = lastSongs.ifEmpty {
+                        Database.songsByPlayTimeDesc().first().take(30).also { lastSongs = it }
+                    }
+                    val foundIndex = pool.indexOfFirst { it.id == songId }
+                    if (foundIndex >= 0) {
+                        index = foundIndex
+                        pool
+                    } else {
+                        listOfNotNull(Database.song(songId).first())
+                    }
+                } else {
+                    emptyList()
                 }
             }
+
+            MediaId.favorites -> Database.favorites().first().shuffled()
+
+            MediaId.offline -> if (cache != null) {
+                Database.songsWithContentLength()
+                    .first()
+                    .filter { song ->
+                        song.contentLength?.let { cache.isCached(song.song.id, 0, it) } ?: false
+                    }
+                    .map(SongWithContentLength::song)
+                    .shuffled()
+            } else {
+                emptyList()
+            }
+
+            MediaId.playlists -> data
+                .getOrNull(1)
+                ?.toLongOrNull()
+                ?.let(Database::playlistWithSongs)
+                ?.first()
+                ?.songs
+                ?.shuffled()
+                .orEmpty()
+
+            MediaId.albums -> data
+                .getOrNull(1)
+                ?.let(Database::albumSongs)
+                ?.first()
+                .orEmpty()
+
+            else -> listOfNotNull(Database.song(mediaId).first())
         }
+        return songs to index.coerceIn(0, (songs.size - 1).coerceAtLeast(0))
+    }
+
+    private inner class AutoSessionCallback : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            if (!isCallerTrusted(controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
+            return super.onConnect(session, controller)
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (!isCallerTrusted(browser)) {
+                return Futures.immediateFuture(
+                    LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+                )
+            }
+            val rootParams = LibraryParams.Builder()
+                .setExtras(
+                    bundleOf("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT" to 1)
+                )
+                .build()
+            return Futures.immediateFuture(LibraryResult.ofItem(rootLibraryMediaItem, rootParams))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (!isCallerTrusted(browser)) {
+                return Futures.immediateFuture(
+                    LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+                )
+            }
+
+            val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            coroutineScope.launch {
+                try {
+                    val items: List<MediaItem> = when (parentId) {
+                        MediaId.root -> listOf(
+                            songsBrowserMediaItem,
+                            playlistsBrowserMediaItem,
+                            albumsBrowserMediaItem
+                        )
+
+                        MediaId.songs -> Database
+                            .songsByPlayTimeDesc()
+                            .first()
+                            .take(30)
+                            .also { lastSongs = it }
+                            .map { it.asBrowserMediaItem }
+                            .toMutableList()
+                            .apply {
+                                if (isNotEmpty()) add(0, shuffleBrowserMediaItem)
+                            }
+
+                        MediaId.playlists -> Database
+                            .playlistPreviewsByDateAddedDesc()
+                            .first()
+                            .map { it.asBrowserMediaItem }
+                            .toMutableList()
+                            .apply {
+                                add(0, favoritesBrowserMediaItem)
+                                add(1, offlineBrowserMediaItem)
+                            }
+
+                        MediaId.albums -> Database
+                            .albumsByRowIdDesc()
+                            .first()
+                            .map { it.asBrowserMediaItem }
+
+                        else -> emptyList()
+                    }
+
+                    val paged = if (page >= 0 && pageSize > 0 && pageSize < Int.MAX_VALUE) {
+                        val fromIndex = (page.toLong() * pageSize.toLong())
+                            .coerceAtMost(items.size.toLong())
+                            .toInt()
+                        val toIndex = (fromIndex.toLong() + pageSize.toLong())
+                            .coerceAtMost(items.size.toLong())
+                            .toInt()
+                        items.subList(fromIndex, toIndex)
+                    } else {
+                        items
+                    }
+
+                    future.set(LibraryResult.ofItemList(ImmutableList.copyOf(paged), params))
+                } catch (e: CancellationException) {
+                    future.cancel(false)
+                    throw e
+                } catch (_: Throwable) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
+                }
+            }
+            return future
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (!isCallerTrusted(browser)) {
+                return Futures.immediateFuture(
+                    LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED)
+                )
+            }
+
+            val staticItem = when (mediaId) {
+                MediaId.root -> rootLibraryMediaItem
+                MediaId.songs -> songsBrowserMediaItem
+                MediaId.playlists -> playlistsBrowserMediaItem
+                MediaId.albums -> albumsBrowserMediaItem
+                MediaId.favorites -> favoritesBrowserMediaItem
+                MediaId.offline -> offlineBrowserMediaItem
+                MediaId.shuffle -> shuffleBrowserMediaItem
+                else -> null
+            }
+            if (staticItem != null) {
+                return Futures.immediateFuture(LibraryResult.ofItem(staticItem, null))
+            }
+
+            val songId = mediaId.removePrefix("${MediaId.songs}/")
+            val future = SettableFuture.create<LibraryResult<MediaItem>>()
+            coroutineScope.launch {
+                try {
+                    val song = lastSongs.firstOrNull { it.id == songId }
+                        ?: Database.song(songId).first()
+                    if (song != null) {
+                        future.set(LibraryResult.ofItem(song.asBrowserMediaItem, null))
+                    } else {
+                        future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                    }
+                } catch (e: CancellationException) {
+                    future.cancel(false)
+                    throw e
+                } catch (_: Throwable) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_UNKNOWN))
+                }
+            }
+            return future
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>
+        ): ListenableFuture<List<MediaItem>> {
+            if (!isCallerTrusted(controller)) {
+                return Futures.immediateFailedFuture(SecurityException("Untrusted media caller"))
+            }
+
+            val future = SettableFuture.create<List<MediaItem>>()
+            coroutineScope.launch {
+                try {
+                    val binder = playerBinder ?: withTimeoutOrNull(3_000L) { binderDeferred.await() }
+                    val resolved = mutableListOf<MediaItem>()
+                    for (item in mediaItems) {
+                        val (songs, _) = resolveSongsForMediaId(item.mediaId, binder?.cache)
+                        if (songs.isNotEmpty()) {
+                            resolved.addAll(songs.map(Song::asMediaItem))
+                        } else if (item.localConfiguration != null) {
+                            resolved.add(item)
+                        }
+                    }
+                    future.set(resolved)
+                } catch (e: CancellationException) {
+                    future.cancel(false)
+                    throw e
+                } catch (t: Throwable) {
+                    future.setException(t)
+                }
+            }
+            return future
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (!isCallerTrusted(controller)) {
+                return Futures.immediateFailedFuture(SecurityException("Untrusted media caller"))
+            }
+
+            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            coroutineScope.launch {
+                try {
+                    val binder = playerBinder ?: withTimeoutOrNull(3_000L) { binderDeferred.await() }
+                    val firstId = mediaItems.firstOrNull()?.mediaId
+                    if (firstId != null && mediaItems.size == 1) {
+                        val (songs, resolvedIndex) = resolveSongsForMediaId(firstId, binder?.cache)
+                        if (songs.isNotEmpty()) {
+                            future.set(
+                                MediaSession.MediaItemsWithStartPosition(
+                                    songs.map(Song::asMediaItem),
+                                    resolvedIndex,
+                                    if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
+                                )
+                            )
+                            return@launch
+                        }
+                    }
+
+                    val resolved = mediaItems.flatMap { item ->
+                        val (songs, _) = resolveSongsForMediaId(item.mediaId, binder?.cache)
+                        if (songs.isNotEmpty()) songs.map(Song::asMediaItem) else listOf(item)
+                    }
+                    future.set(
+                        MediaSession.MediaItemsWithStartPosition(
+                            resolved,
+                            startIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0)),
+                            startPositionMs
+                        )
+                    )
+                } catch (e: CancellationException) {
+                    future.cancel(false)
+                    throw e
+                } catch (t: Throwable) {
+                    future.setException(t)
+                }
+            }
+            return future
+        }
+    }
+
+    private class PlaceholderPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+        override fun getState(): State = State.Builder().build()
     }
 
     private object MediaId {

@@ -18,30 +18,38 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
+import it.vfsfitvnm.vimusic.databaseLock
 import it.vfsfitvnm.vimusic.internal
 import it.vfsfitvnm.vimusic.path
 import it.vfsfitvnm.vimusic.query
+import it.vfsfitvnm.vimusic.queueDispatcher
 import it.vfsfitvnm.vimusic.service.PlayerService
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.intent
 import it.vfsfitvnm.vimusic.utils.toast
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
+import kotlin.concurrent.withLock
 import kotlin.system.exitProcess
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @ExperimentalAnimationApi
 @Composable
 fun DatabaseSettings() {
     val context = LocalContext.current
     val (colorPalette) = LocalAppearance.current
+    val coroutineScope = rememberCoroutineScope()
 
     val eventsCount by remember {
         Database.eventsCount().distinctUntilChanged()
@@ -51,15 +59,28 @@ fun DatabaseSettings() {
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.sqlite3")) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
 
-            query {
-                Database.checkpoint()
+            coroutineScope.launch {
+                val result = withContext(queueDispatcher) {
+                    databaseLock.withLock {
+                        runCatching {
+                            val dbPath = Database.internal.path ?: error("Database path unavailable")
+                            Database.checkpoint()
 
-                context.applicationContext.contentResolver.openOutputStream(uri)
-                    ?.use { outputStream ->
-                        FileInputStream(Database.internal.path).use { inputStream ->
-                            inputStream.copyTo(outputStream)
+                            context.applicationContext.contentResolver.openOutputStream(uri)
+                                ?.use { outputStream ->
+                                    FileInputStream(dbPath).use { inputStream ->
+                                        inputStream.copyTo(outputStream)
+                                    }
+                                } ?: error("Couldn't open output stream")
                         }
                     }
+                }
+
+                result.onSuccess {
+                    context.toast("Database backed up")
+                }.onFailure { error ->
+                    context.toast(error.message ?: "Failed to backup database")
+                }
             }
         }
 
@@ -67,19 +88,52 @@ fun DatabaseSettings() {
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
 
-            query {
-                Database.checkpoint()
-                Database.internal.close()
+            coroutineScope.launch {
+                val result = withContext(queueDispatcher) {
+                    databaseLock.withLock {
+                        runCatching {
+                            val dbPath = Database.internal.path ?: error("Database path unavailable")
+                            val dbFile = File(dbPath)
+                            val tempFile = File("$dbPath.restore.tmp")
 
-                context.applicationContext.contentResolver.openInputStream(uri)
-                    ?.use { inputStream ->
-                        FileOutputStream(Database.internal.path).use { outputStream ->
-                            inputStream.copyTo(outputStream)
+                            try {
+                                context.applicationContext.contentResolver.openInputStream(uri)
+                                    ?.use { inputStream ->
+                                        FileOutputStream(tempFile).use { outputStream ->
+                                            inputStream.copyTo(outputStream)
+                                        }
+                                    } ?: error("Couldn't open backup file")
+
+                                if (!isValidSqliteHeader(tempFile)) {
+                                    error("Selected file is not a valid SQLite database")
+                                }
+
+                                Database.checkpoint()
+                                Database.internal.close()
+
+                                deleteDatabaseSidecarFiles(dbPath)
+
+                                FileInputStream(tempFile).use { inputStream ->
+                                    FileOutputStream(dbFile, false).use { outputStream ->
+                                        inputStream.copyTo(outputStream)
+                                        outputStream.fd.sync()
+                                    }
+                                }
+
+                                deleteDatabaseSidecarFiles(dbPath)
+                            } finally {
+                                tempFile.delete()
+                            }
                         }
                     }
+                }
 
-                context.stopService(context.intent<PlayerService>())
-                exitProcess(0)
+                result.onSuccess {
+                    context.stopService(context.intent<PlayerService>())
+                    exitProcess(0)
+                }.onFailure { error ->
+                    context.toast(error.message ?: "Failed to restore database")
+                }
             }
         }
 
@@ -154,4 +208,26 @@ fun DatabaseSettings() {
             }
         )
     }
+}
+
+private val SQLITE_HEADER = "SQLite format 3\u0000".encodeToByteArray()
+
+private fun isValidSqliteHeader(file: File): Boolean {
+    if (!file.isFile || file.length() < SQLITE_HEADER.size) return false
+    val header = ByteArray(SQLITE_HEADER.size)
+    FileInputStream(file).use { input ->
+        var totalRead = 0
+        while (totalRead < header.size) {
+            val read = input.read(header, totalRead, header.size - totalRead)
+            if (read <= 0) return false
+            totalRead += read
+        }
+    }
+    return header.contentEquals(SQLITE_HEADER)
+}
+
+private fun deleteDatabaseSidecarFiles(dbPath: String) {
+    File("$dbPath-wal").delete()
+    File("$dbPath-shm").delete()
+    File("$dbPath-journal").delete()
 }

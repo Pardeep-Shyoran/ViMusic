@@ -10,6 +10,6 @@ import androidx.room.PrimaryKey
 @Entity
 class QueuedMediaItem(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val mediaItem: MediaItem,
+    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val mediaItem: MediaItem?,
     var position: Long?
 )

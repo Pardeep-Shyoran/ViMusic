@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<allowed_callers>
+    <signing_certificate
+        name="Android Auto"
+        package="com.google.android.projection.gearhead"
+        release="true"
+        sha256="fdb00c43dbde8b51cb312aa81d3b5fa17713adb94b28f598d77f8eb89daceedf" />
+
+    <signing_certificate
+        name="Android Auto (Debug)"
+        package="com.google.android.projection.gearhead"
+        release="false"
+        sha256="1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00" />
+
+    <signing_certificate
+        name="Google Assistant"
+        package="com.google.android.googlequicksearchbox"
+        release="true"
+        sha256="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83" />
+</allowed_callers>
