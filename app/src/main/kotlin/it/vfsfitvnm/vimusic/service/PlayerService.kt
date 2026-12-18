@@ -69,8 +69,11 @@ import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.bodies.NextBody
 import it.vfsfitvnm.innertube.models.bodies.PlayerBody
+import it.vfsfitvnm.innertube.models.bodies.SearchBody
 import it.vfsfitvnm.innertube.requests.nextPage
 import it.vfsfitvnm.innertube.requests.player
+import it.vfsfitvnm.innertube.requests.searchPage
+import it.vfsfitvnm.innertube.utils.from
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.MainActivity
 import it.vfsfitvnm.vimusic.R
@@ -102,6 +105,7 @@ import it.vfsfitvnm.vimusic.utils.computeCombinedTargetGainMb
 import it.vfsfitvnm.vimusic.utils.effectiveSessionPlaybackSpeed
 import it.vfsfitvnm.vimusic.utils.exoPlayerDiskCacheMaxSizeKey
 import it.vfsfitvnm.vimusic.utils.filterUniqueSongItems
+import it.vfsfitvnm.vimusic.utils.forcePlay
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
 import it.vfsfitvnm.vimusic.utils.forceSeekToNext
 import it.vfsfitvnm.vimusic.utils.forceSeekToPrevious
@@ -1426,6 +1430,27 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         override fun onStop() = player.pause()
         override fun onRewind() = player.seekToDefaultPosition()
         override fun onSkipToQueueItem(id: Long) = runCatching { player.seekToDefaultPosition(id.toInt()) }.let { }
+        override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+            val trimmed = query?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                player.play()
+                return
+            }
+            coroutineScope.launch {
+                val results = Innertube.searchPage(
+                    body = SearchBody(
+                        query = trimmed,
+                        params = Innertube.SearchFilter.Song.value
+                    ),
+                    fromMusicShelfRendererContent = Innertube.SongItem.Companion::from
+                )?.getOrNull()?.items.orEmpty().map(Innertube.SongItem::asMediaItem)
+                if (results.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        player.forcePlayFromBeginning(results)
+                    }
+                }
+            }
+        }
         override fun onCustomAction(action: String, extras: Bundle?) {
             when (action) {
                 ACTION_TOGGLE_LIKE -> toggleCurrentTrackLike()

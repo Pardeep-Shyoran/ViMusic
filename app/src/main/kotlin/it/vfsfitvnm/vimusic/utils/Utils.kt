@@ -4,9 +4,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.format.DateUtils
+import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.bodies.ContinuationBody
 import it.vfsfitvnm.innertube.requests.playlistPage
@@ -14,6 +16,7 @@ import it.vfsfitvnm.innertube.utils.alignedArtistNamesAndIds
 import it.vfsfitvnm.innertube.utils.plus
 import it.vfsfitvnm.vimusic.models.Song
 
+@get:OptIn(UnstableApi::class)
 val Innertube.SongItem.asMediaItem: MediaItem
     get() {
         val (artistNames, artistIds) = authors.alignedArtistNamesAndIds() ?: (null to null)
@@ -40,6 +43,7 @@ val Innertube.SongItem.asMediaItem: MediaItem
             .build()
     }
 
+@get:OptIn(UnstableApi::class)
 val Innertube.VideoItem.asMediaItem: MediaItem
     get() {
         val (artistNames, artistIds) = if (isOfficialMusicVideo) {
@@ -68,6 +72,7 @@ val Innertube.VideoItem.asMediaItem: MediaItem
             .build()
     }
 
+@get:OptIn(UnstableApi::class)
 val Song.asMediaItem: MediaItem
     get() = MediaItem.Builder()
         .setMediaMetadata(

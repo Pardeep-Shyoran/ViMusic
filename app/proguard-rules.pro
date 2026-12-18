@@ -70,3 +70,4 @@
 -dontwarn okio.**
 -dontwarn coil3.**
 -keep class * extends coil3.target.GenericViewTarget { *; }
+-keep interface it.vfsfitvnm.vimusic.Database { *; }

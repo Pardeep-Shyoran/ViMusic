@@ -59,6 +59,8 @@ import it.vfsfitvnm.vimusic.models.SongAlbumMap
 import it.vfsfitvnm.vimusic.models.SongArtistMap
 import it.vfsfitvnm.vimusic.models.SongPlaylistMap
 import it.vfsfitvnm.vimusic.models.SortedSongPlaylistMap
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.jvm.Throws
@@ -69,7 +71,23 @@ import kotlinx.coroutines.withContext
 
 @Dao
 interface Database {
-    companion object : Database by DatabaseInitializer.Instance.database
+    companion object : Database by (
+        Proxy.newProxyInstance(
+            Database::class.java.classLoader,
+            arrayOf(Database::class.java)
+        ) { _, method, args ->
+            val target = DatabaseInitializer.Instance.database
+            try {
+                if (args == null) {
+                    method.invoke(target)
+                } else {
+                    method.invoke(target, *args)
+                }
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
+        } as Database
+    )
 
     @Transaction
     @Query("SELECT * FROM Song WHERE totalPlayTimeMs > 0 ORDER BY ROWID ASC")

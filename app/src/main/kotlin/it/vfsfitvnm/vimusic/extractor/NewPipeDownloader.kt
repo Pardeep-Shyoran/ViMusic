@@ -97,12 +97,20 @@ object NewPipeDownloader : Downloader() {
         val ordered = ipv4 + ipv6
 
         val selected = ordered.getOrNull(index) ?: return ordered.also {
-            Log.d(TAG, "Using fallback DNS list hostname=$hostname index=$index addresses=${ordered.size}")
+            try {
+                Log.d(TAG, "Using fallback DNS list hostname=$hostname index=$index addresses=${ordered.size}")
+            } catch (_: RuntimeException) {
+                // Ignore unmocked android.util.Log in local JVM unit tests.
+            }
         }
 
         return listOf(
             selected.also {
-                Log.d(TAG, "Resolved DNS hostname=$hostname index=$index address=${it.hostAddress}")
+                try {
+                    Log.d(TAG, "Resolved DNS hostname=$hostname index=$index address=${it.hostAddress}")
+                } catch (_: RuntimeException) {
+                    // Ignore unmocked android.util.Log in local JVM unit tests.
+                }
             }
         )
     }

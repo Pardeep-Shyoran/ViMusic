@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.util.UnstableApi
 import coil3.SingletonImageLoader
 import coil3.annotation.ExperimentalCoilApi
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
@@ -30,7 +31,8 @@ import it.vfsfitvnm.vimusic.utils.coilDiskCacheMaxSizeKey
 import it.vfsfitvnm.vimusic.utils.exoPlayerDiskCacheMaxSizeKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
 
-@OptIn(ExperimentalCoilApi::class)
+@kotlin.OptIn(ExperimentalCoilApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @ExperimentalAnimationApi
 @Composable
 fun CacheSettings() {

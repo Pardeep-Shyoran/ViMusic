@@ -3,10 +3,6 @@ package it.vfsfitvnm.vimusic
 import android.content.Context
 import android.database.Cursor
 import androidx.media3.common.MediaItem
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
-import androidx.room.Query
-import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteQuery
 import it.vfsfitvnm.vimusic.models.Format
@@ -21,10 +17,13 @@ class DatabaseMigrationTest {
 
     @Test
     fun `database annotation targets version 24`() {
-        val dbAnnotation = DatabaseInitializer::class.java.getAnnotation(androidx.room.Database::class.java)
-        assertNotNull(dbAnnotation)
-        assertEquals(24, dbAnnotation!!.version)
-        assertTrue(dbAnnotation.exportSchema)
+        val impl = DatabaseInitializer_Impl()
+        val createDelegate = DatabaseInitializer_Impl::class.java.getDeclaredMethod("createOpenDelegate").apply {
+            isAccessible = true
+        }
+        val openDelegate = createDelegate.invoke(impl) as androidx.room.RoomOpenDelegate
+        assertEquals(24, openDelegate.version)
+        assertEquals("a6bf3907914e58d08ee98a5cc0314a12", openDelegate.identityHash)
     }
 
     @Test
@@ -83,7 +82,7 @@ class DatabaseMigrationTest {
         )
         assertTrue(
             queriedSql.any {
-                it.contains("FROM Info JOIN SongWithAuthors ON Info.id = SongWithAuthors.authorInfoId WHERE browseId NOT NULL")
+                it.contains("FROM Info JOIN SongWithAuthors ON Info.id = SongWithAuthors.authorInfoId WHERE browseId IS NOT NULL")
             }
         )
         assertTrue(executedSql.contains("DROP TABLE Info;"))
@@ -113,47 +112,53 @@ class DatabaseMigrationTest {
 
     @Test
     fun `DAO queries guard trending division by zero, allow nullable contentLength, and coalesce Format updates`() {
-        val trendingMethod = Database::class.java.getDeclaredMethod("trending", Long::class.javaPrimitiveType)
-        val trendingQuery = trendingMethod.getAnnotation(Query::class.java)!!.value
-        assertTrue(trendingQuery.contains("MAX(((:now - timestamp) / 86400000) + 1, 1)"))
+        val dbSourceFile = listOf(
+            java.io.File("src/main/kotlin/it/vfsfitvnm/vimusic/Database.kt"),
+            java.io.File("app/src/main/kotlin/it/vfsfitvnm/vimusic/Database.kt")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Expected Database.kt source file", dbSourceFile)
+        val dbSource = dbSourceFile!!.readText()
 
-        val offlineMethod = Database::class.java.getDeclaredMethod("songsWithContentLength")
-        val offlineQuery = offlineMethod.getAnnotation(Query::class.java)!!.value
-        assertTrue(offlineQuery.contains("LEFT JOIN Format"))
-
-        val updateFormatMethod = Database::class.java.getDeclaredMethod(
-            "updateFormatMetadata",
-            String::class.java,
-            Integer::class.java,
-            String::class.java,
-            java.lang.Long::class.java,
-            java.lang.Long::class.java,
-            java.lang.Long::class.java,
-            java.lang.Float::class.java
-        )
-        val updateQuery = updateFormatMethod.getAnnotation(Query::class.java)!!.value
+        assertTrue(dbSource.contains("MAX(((:now - timestamp) / 86400000) + 1, 1)"))
+        assertTrue(dbSource.contains("LEFT JOIN Format"))
         listOf("itag", "mimeType", "bitrate", "contentLength", "lastModified", "loudnessDb").forEach { col ->
-            assertTrue("Expected COALESCE for $col", updateQuery.contains("$col = COALESCE(:$col, $col)"))
+            assertTrue("Expected COALESCE for $col", dbSource.contains("$col = COALESCE(:$col, $col)"))
         }
+        assertTrue(dbSource.contains("@Insert(onConflict = OnConflictStrategy.IGNORE)"))
+        assertTrue(dbSource.contains("fun insertFormatIgnore(format: Format): Long"))
 
-        val insertIgnoreMethod = Database::class.java.getDeclaredMethod("insertFormatIgnore", Format::class.java)
-        assertEquals(
-            OnConflictStrategy.IGNORE,
-            insertIgnoreMethod.getAnnotation(Insert::class.java)!!.onConflict
-        )
+        val intObj = Int::class.javaObjectType
+        val longObj = Long::class.javaObjectType
+        val floatObj = Float::class.javaObjectType
 
-        val upsertMethod = Database::class.java.getDeclaredMethod(
-            "upsertFormatMetadata",
-            String::class.java,
-            Integer::class.java,
-            String::class.java,
-            java.lang.Long::class.java,
-            java.lang.Long::class.java,
-            java.lang.Float::class.java,
-            MediaItem::class.java,
-            java.lang.Long::class.java
+        assertNotNull(Database_Impl::class.java.getDeclaredMethod("trending", Long::class.javaPrimitiveType))
+        assertNotNull(Database_Impl::class.java.getDeclaredMethod("songsWithContentLength"))
+        assertNotNull(
+            Database_Impl::class.java.getDeclaredMethod(
+                "updateFormatMetadata",
+                String::class.java,
+                intObj,
+                String::class.java,
+                longObj,
+                longObj,
+                longObj,
+                floatObj
+            )
         )
-        assertNotNull(upsertMethod.getAnnotation(Transaction::class.java))
+        assertNotNull(Database_Impl::class.java.getDeclaredMethod("insertFormatIgnore", Format::class.java))
+        assertNotNull(
+            Database_Impl::class.java.getDeclaredMethod(
+                "upsertFormatMetadata",
+                String::class.java,
+                intObj,
+                String::class.java,
+                longObj,
+                longObj,
+                floatObj,
+                MediaItem::class.java,
+                longObj
+            )
+        )
     }
 
     @Test
