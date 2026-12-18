@@ -7,13 +7,13 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
-import androidx.core.os.bundleOf
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -128,7 +128,10 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
             placeholderPlayer.release()
         }
         if (bound) {
-            runCatching { unbindService(this) }
+            try {
+                unbindService(this)
+            } catch (_: Throwable) {
+            }
             bound = false
         }
         playerBinder = null
@@ -433,7 +436,9 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
             }
             val rootParams = LibraryParams.Builder()
                 .setExtras(
-                    bundleOf("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT" to 1)
+                    Bundle().apply {
+                        putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
+                    }
                 )
                 .build()
             return Futures.immediateFuture(LibraryResult.ofItem(rootLibraryMediaItem, rootParams))

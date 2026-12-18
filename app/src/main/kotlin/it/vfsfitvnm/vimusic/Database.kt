@@ -10,6 +10,7 @@ import androidx.core.database.getFloatOrNull
 import androidx.core.database.getLongOrNull
 import androidx.core.database.getStringOrNull
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.util.UnstableApi
 import androidx.room.AutoMigration
 import androidx.room.Dao
@@ -283,8 +284,8 @@ interface Database {
         }
     }
 
-    @Query("SELECT thumbnailUrl FROM Song JOIN SongPlaylistMap ON id = songId WHERE playlistId = :id ORDER BY position LIMIT 4")
-    fun playlistThumbnailUrls(id: Long): Flow<List<String?>>
+    @Query("SELECT thumbnailUrl FROM Song JOIN SongPlaylistMap ON id = songId WHERE playlistId = :id AND thumbnailUrl IS NOT NULL ORDER BY position LIMIT 4")
+    fun playlistThumbnailUrls(id: Long): Flow<List<String>>
 
     @Transaction
     @Query("SELECT * FROM Song JOIN SongArtistMap ON Song.id = SongArtistMap.songId WHERE SongArtistMap.artistId = :artistId AND totalPlayTimeMs > 0 ORDER BY Song.ROWID DESC")
@@ -822,7 +823,7 @@ object Converters {
                 parcel.unmarshall(value, 0, value.size)
                 parcel.setDataPosition(0)
                 val bundle = parcel.readBundle(MediaItem::class.java.classLoader)
-                bundle?.let(MediaItem::fromBundle)
+                bundle?.let { MediaItem.fromBundle(it, MediaLibraryInfo.INTERFACE_VERSION) }
             } finally {
                 parcel.recycle()
             }
@@ -831,7 +832,7 @@ object Converters {
 
     @TypeConverter
     fun mediaItemToByteArray(mediaItem: MediaItem?): ByteArray? {
-        return mediaItem?.toBundle()?.let { persistableBundle ->
+        return mediaItem?.toBundleIncludeLocalConfiguration(MediaLibraryInfo.INTERFACE_VERSION)?.let { persistableBundle ->
             runCatching {
                 val parcel = Parcel.obtain()
                 try {
@@ -871,5 +872,5 @@ suspend fun <T> databaseTransaction(block: suspend () -> T): T =
         }
     }
 
-val RoomDatabase.path: String?
+val RoomDatabase.databasePath: String?
     get() = openHelper.writableDatabase.path

@@ -303,7 +303,11 @@ class KatHttp3MediaDataSource(
             fallback = source
             return readFallback(source, buffer, offset, length)
         } catch (fallbackFailure: Throwable) {
-            runCatching { source.close() }
+            try {
+                source.close()
+            } catch (closeError: Throwable) {
+                Log.w(TAG, "Failed to close fallback source", closeError)
+            }
             fallbackFailure.addSuppressed(failure)
             val ioError = fallbackFailure as? IOException
                 ?: IOException("Unable to resume HTTP media stream", fallbackFailure)
@@ -373,7 +377,11 @@ class KatHttp3MediaDataSource(
             transferStarted(dataSpec)
             length
         } catch (failure: Throwable) {
-            runCatching { source.close() }
+            try {
+                source.close()
+            } catch (closeError: Throwable) {
+                Log.w(TAG, "Failed to close fallback source", closeError)
+            }
             throw failure
         }
     }
@@ -382,7 +390,11 @@ class KatHttp3MediaDataSource(
         stream?.close()
         collector?.cancel()
         collector = null
-        runCatching { call?.cancel() }
+        try {
+            call?.cancel()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Failed to cancel HTTP/3 call", error)
+        }
         call = null
         activeAttempt?.releaseClient()
         activeAttempt = null
@@ -575,7 +587,11 @@ class KatHttp3MediaDataSource(
         fun cancel() {
             state.close()
             collector?.cancel()
-            runCatching { call?.cancel() }
+            try {
+                call?.cancel()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Failed to cancel HTTP/3 attempt call", error)
+            }
             openJob?.cancel()
             releaseClient()
         }
@@ -648,7 +664,11 @@ internal object KatHttp3PlaybackClient {
             }
             closeRetiredIfIdleLocked(generation)
         }
-        runCatching { closeClient?.close() }
+        try {
+            closeClient?.close()
+        } catch (error: Throwable) {
+            Log.w("KatHttp3Playback", "Failed to close retired HTTP/3 client", error)
+        }
     }
 
     fun invalidate(expected: KatHttp3Client) {
@@ -662,7 +682,11 @@ internal object KatHttp3PlaybackClient {
                 closeRetiredIfIdleLocked(generation)
             }
         }
-        runCatching { closeClient?.close() }
+        try {
+            closeClient?.close()
+        } catch (error: Throwable) {
+            Log.w("KatHttp3Playback", "Failed to close invalidated HTTP/3 client", error)
+        }
     }
 
     fun switchAddressFamily(url: String, failure: Throwable): Boolean {

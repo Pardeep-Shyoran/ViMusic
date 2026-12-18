@@ -24,8 +24,8 @@ import androidx.compose.ui.platform.LocalContext
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.databaseLock
+import it.vfsfitvnm.vimusic.databasePath
 import it.vfsfitvnm.vimusic.internal
-import it.vfsfitvnm.vimusic.path
 import it.vfsfitvnm.vimusic.query
 import it.vfsfitvnm.vimusic.queueDispatcher
 import it.vfsfitvnm.vimusic.service.PlayerService
@@ -63,7 +63,7 @@ fun DatabaseSettings() {
                 val result = withContext(queueDispatcher) {
                     databaseLock.withLock {
                         runCatching {
-                            val dbPath = Database.internal.path ?: error("Database path unavailable")
+                            val dbPath = Database.internal.databasePath ?: error("Database path unavailable")
                             Database.checkpoint()
 
                             context.applicationContext.contentResolver.openOutputStream(uri)
@@ -92,7 +92,7 @@ fun DatabaseSettings() {
                 val result = withContext(queueDispatcher) {
                     databaseLock.withLock {
                         runCatching {
-                            val dbPath = Database.internal.path ?: error("Database path unavailable")
+                            val dbPath = Database.internal.databasePath ?: error("Database path unavailable")
                             val dbFile = File(dbPath)
                             val tempFile = File("$dbPath.restore.tmp")
 

@@ -203,7 +203,7 @@ fun PlayerSettings() {
             }
         )
 
-        if (BuildConfig.HTTP3_ENABLED) {
+        if (BuildConfig.HTTP3_ENABLED && isAtLeastAndroid8) {
             SwitchSettingEntry(
                 title = "HTTP/3 transport",
                 text = "Use QUIC/HTTP/3 for faster and more resilient audio streaming",

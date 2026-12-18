@@ -322,7 +322,7 @@ object NewPipeExtractorClient {
     private fun getPlayableMuxedVideoStreams(streamInfo: StreamInfo): List<VideoStream> =
         streamInfo.videoStreams
             ?.filter { stream ->
-                !stream.isVideoOnly &&
+                !stream.isVideoOnly() &&
                     stream.isUrl &&
                     stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
                     stream.isPlayable()
