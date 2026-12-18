@@ -20,12 +20,14 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.room.withTransaction
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.bodies.NextBody
 import it.vfsfitvnm.innertube.requests.lyrics
 import it.vfsfitvnm.kugou.KuGou
 import it.vfsfitvnm.vimusic.Database
+import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.internal
 import it.vfsfitvnm.vimusic.models.Lyrics
 import it.vfsfitvnm.vimusic.models.Song
@@ -214,6 +216,7 @@ fun rememberLyricsState(
     val currentMediaMetadataProvider by rememberUpdatedState(mediaMetadataProvider)
     val currentDurationProvider by rememberUpdatedState(durationProvider)
     val currentEnsureSongInserted by rememberUpdatedState(ensureSongInserted)
+    val currentPlayer by rememberUpdatedState(LocalPlayerServiceBinder.current?.player)
 
     val state = remember(mediaId, isShowingSynchronizedLyricsState) {
         LyricsState(
@@ -261,17 +264,27 @@ fun rememberLyricsState(
                     currentDurationProvider()
                 }
 
-                while (duration == C.TIME_UNSET) {
-                    delay(100)
+                var attempts = 0
+                while (duration == C.TIME_UNSET && attempts < MAX_DURATION_WAIT_ATTEMPTS) {
+                    val shouldStopWaiting = withContext(Dispatchers.Main) {
+                        val activePlayer = currentPlayer
+                        activePlayer != null &&
+                            (activePlayer.playerError != null || activePlayer.playbackState == Player.STATE_IDLE)
+                    }
+                    if (shouldStopWaiting) break
+
+                    delay(DURATION_POLL_INTERVAL_MS)
+                    attempts++
                     duration = withContext(Dispatchers.Main) {
                         currentDurationProvider()
                     }
                 }
 
+                val durationSeconds = if (duration != C.TIME_UNSET && duration > 0L) duration / 1000 else 0L
                 val result = KuGou.lyrics(
                     artist = mediaMetadata.artist?.toString() ?: "",
                     title = mediaMetadata.title?.toString() ?: "",
-                    duration = duration / 1000
+                    duration = durationSeconds
                 )
 
                 if (result == null) {
@@ -357,6 +370,9 @@ fun rememberLyricsState(
 
     return state
 }
+
+private const val MAX_DURATION_WAIT_ATTEMPTS = 50
+private const val DURATION_POLL_INTERVAL_MS = 100L
 
 private fun ensureSongExists(
     mediaId: String,

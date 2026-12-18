@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import it.vfsfitvnm.compose.routing.Route0
 import it.vfsfitvnm.compose.routing.Route1
 import it.vfsfitvnm.compose.routing.RouteHandlerScope
@@ -27,21 +28,30 @@ val settingsRoute = Route0("settingsRoute")
 @ExperimentalFoundationApi
 @Composable
 inline fun RouteHandlerScope.globalRoutes() {
-    albumRoute(this) { browseId ->
-        AlbumScreen(
-            browseId = browseId ?: error("browseId cannot be null")
-        )
+    if (route == albumRoute) {
+        val browseId = parameters.getOrNull(0) as? String
+        if (browseId != null) {
+            AlbumScreen(browseId = browseId)
+        } else {
+            LaunchedEffect(route) { pop() }
+        }
     }
 
-    artistRoute(this) { browseId ->
-        ArtistScreen(
-            browseId = browseId ?: error("browseId cannot be null")
-        )
+    if (route == artistRoute) {
+        val browseId = parameters.getOrNull(0) as? String
+        if (browseId != null) {
+            ArtistScreen(browseId = browseId)
+        } else {
+            LaunchedEffect(route) { pop() }
+        }
     }
 
-    playlistRoute(this) { browseId ->
-        PlaylistScreen(
-            browseId = browseId ?: error("browseId cannot be null")
-        )
+    if (route == playlistRoute) {
+        val browseId = parameters.getOrNull(0) as? String
+        if (browseId != null) {
+            PlaylistScreen(browseId = browseId)
+        } else {
+            LaunchedEffect(route) { pop() }
+        }
     }
 }

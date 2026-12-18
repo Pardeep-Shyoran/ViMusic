@@ -642,24 +642,40 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
     abstract val database: Database
 
     companion object {
+        @Volatile
         lateinit var Instance: DatabaseInitializer
+
+        private fun buildDatabase(context: Context): DatabaseInitializer = Room
+            .databaseBuilder(context.applicationContext, DatabaseInitializer::class.java, "data.db")
+            .addMigrations(
+                From8To9Migration(),
+                From10To11Migration(),
+                From14To15Migration(),
+                From22To23Migration(),
+                From23To24Migration()
+            )
+            .build()
 
         operator fun invoke(context: Context) {
             if (!::Instance.isInitialized) {
                 synchronized(this) {
                     if (!::Instance.isInitialized) {
-                        Instance = Room
-                            .databaseBuilder(context.applicationContext, DatabaseInitializer::class.java, "data.db")
-                            .addMigrations(
-                                From8To9Migration(),
-                                From10To11Migration(),
-                                From14To15Migration(),
-                                From22To23Migration(),
-                                From23To24Migration()
-                            )
-                            .build()
+                        Instance = buildDatabase(context)
                     }
                 }
+            }
+        }
+
+        fun reopen(context: Context) {
+            synchronized(this) {
+                if (::Instance.isInitialized) {
+                    runCatching {
+                        if (Instance.isOpen) {
+                            Instance.close()
+                        }
+                    }
+                }
+                Instance = buildDatabase(context)
             }
         }
     }
