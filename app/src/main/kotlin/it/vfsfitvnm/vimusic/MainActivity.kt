@@ -70,6 +70,7 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import com.valentinilk.shimmer.LocalShimmerTheme
 import com.valentinilk.shimmer.defaultShimmerTheme
@@ -94,6 +95,7 @@ import it.vfsfitvnm.vimusic.ui.screens.player.LocalOnEnterPipMode
 import it.vfsfitvnm.vimusic.ui.screens.player.PipPlayer
 import it.vfsfitvnm.vimusic.ui.screens.player.Player
 import it.vfsfitvnm.vimusic.ui.screens.playlistRoute
+import it.vfsfitvnm.vimusic.ui.screens.searchResultRoute
 import it.vfsfitvnm.vimusic.ui.styling.Appearance
 import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
@@ -126,6 +128,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 
 private val ALLOWED_YOUTUBE_HOSTS = setOf(
@@ -133,7 +136,9 @@ private val ALLOWED_YOUTUBE_HOSTS = setOf(
     "www.youtube.com",
     "m.youtube.com",
     "music.youtube.com",
-    "youtu.be"
+    "youtu.be",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com"
 )
 
 private val SAFE_YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{2,64}$")
@@ -622,36 +627,107 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             this.intent?.data = null
         }
 
-        val validatedUrl = validateYouTubeHttpsUrl(rawUri.toString()) ?: return
+        val validatedUrl = validateYouTubeHttpsUrl(rawUri.toString())
+        if (validatedUrl == null) {
+            Toast.makeText(this, "Unsupported YouTube URL", Toast.LENGTH_SHORT).show()
+            return
+        }
         val uri = validatedUrl.toUri()
 
         Toast.makeText(this, "Opening url...", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch(Dispatchers.IO) {
-            when (val path = uri.pathSegments.firstOrNull()) {
-                "playlist" -> validateYouTubePlaylistOrChannelId(uri.getQueryParameter("list"))?.let { playlistId ->
+            when (uri.pathSegments.firstOrNull()) {
+                "playlist" -> {
+                    val playlistId = validateYouTubePlaylistOrChannelId(uri.getQueryParameter("list"))
+                    if (playlistId == null) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Invalid playlist URL", Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
+                    }
                     val browseId = "VL$playlistId"
 
                     if (playlistId.startsWith("OLAK5uy_")) {
-                        Innertube.playlistPage(BrowseBody(browseId = browseId))?.getOrNull()?.let {
-                            it.songsPage?.items?.firstOrNull()?.album?.endpoint?.browseId?.let { browseId ->
-                                albumRoute.ensureGlobal(browseId)
-                            }
+                        val albumBrowseId = Innertube.playlistPage(BrowseBody(browseId = browseId))
+                            ?.getOrNull()
+                            ?.songsPage
+                            ?.items
+                            ?.firstOrNull()
+                            ?.album
+                            ?.endpoint
+                            ?.browseId
+                        if (albumBrowseId != null) {
+                            albumRoute.ensureGlobal(albumBrowseId)
+                        } else {
+                            playlistRoute.ensureGlobal(browseId)
                         }
                     } else {
                         playlistRoute.ensureGlobal(browseId)
                     }
                 }
 
-                "channel", "c" -> validateYouTubePlaylistOrChannelId(uri.lastPathSegment)?.let { channelId ->
-                    artistRoute.ensureGlobal(channelId)
+                "channel" -> {
+                    val channelId = validateYouTubePlaylistOrChannelId(uri.pathSegments.getOrNull(1))
+                    if (channelId != null) {
+                        artistRoute.ensureGlobal(channelId)
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Invalid channel URL", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
 
-                else -> extractYouTubeVideoId(validatedUrl)?.let { videoId ->
-                    Innertube.song(videoId)?.getOrNull()?.let { song ->
-                        val binder = snapshotFlow { binder }.filterNotNull().first()
+                "c" -> {
+                    val segment = uri.pathSegments.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+                    val validatedChannelId = segment
+                        ?.takeIf { it.startsWith("UC") }
+                        ?.let(::validateYouTubePlaylistOrChannelId)
+                    when {
+                        validatedChannelId != null -> artistRoute.ensureGlobal(validatedChannelId)
+                        segment != null -> searchResultRoute.ensureGlobal(segment)
+                        else -> withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Invalid channel URL", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                else -> {
+                    val videoId = extractYouTubeVideoId(validatedUrl)
+                    if (videoId == null) {
                         withContext(Dispatchers.Main) {
-                            binder.player.forcePlay(song.asMediaItem)
+                            Toast.makeText(this@MainActivity, "Unsupported YouTube URL", Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
+                    }
+
+                    val song = Innertube.song(videoId)?.getOrNull()
+                    val mediaItem = song?.asMediaItem ?: MediaItem.Builder()
+                        .setMediaId(videoId)
+                        .setUri(videoId)
+                        .setCustomCacheKey(videoId)
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle(videoId)
+                                .build()
+                        )
+                        .build()
+
+                    val activeBinder = withContext(Dispatchers.Main) {
+                        withTimeoutOrNull(5_000L) {
+                            snapshotFlow { binder }.filterNotNull().first()
+                        }
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        if (activeBinder != null) {
+                            activeBinder.player.forcePlay(mediaItem)
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Couldn't connect to player service",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 }

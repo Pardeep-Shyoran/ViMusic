@@ -24,7 +24,7 @@ inline fun Player.DisposableListener(crossinline listenerProvider: () -> Player.
 
 @Composable
 fun Player.positionAndDurationState(): State<Pair<Long, Long>> {
-    val state = remember {
+    val state = remember(this) {
         mutableStateOf(currentPosition to duration)
     }
 
@@ -33,13 +33,15 @@ fun Player.positionAndDurationState(): State<Pair<Long, Long>> {
 
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
                     isSeeking = false
+                    state.value = currentPosition to duration
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                state.value = currentPosition to state.value.second
+                isSeeking = false
+                state.value = currentPosition to duration
             }
 
             override fun onPositionDiscontinuity(
@@ -48,8 +50,8 @@ fun Player.positionAndDurationState(): State<Pair<Long, Long>> {
                 reason: Int
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    isSeeking = true
                     state.value = currentPosition to duration
+                    isSeeking = playbackState == Player.STATE_BUFFERING
                 }
             }
         }
@@ -59,6 +61,9 @@ fun Player.positionAndDurationState(): State<Pair<Long, Long>> {
         val pollJob = launch {
             while (isActive) {
                 delay(500)
+                if (isSeeking && playbackState != Player.STATE_BUFFERING) {
+                    isSeeking = false
+                }
                 if (!isSeeking) {
                     state.value = currentPosition to duration
                 }
