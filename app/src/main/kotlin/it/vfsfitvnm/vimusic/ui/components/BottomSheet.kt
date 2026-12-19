@@ -86,7 +86,7 @@ fun BottomSheet(
             Box(
                 modifier = Modifier
                     .graphicsLayer {
-                        alpha = 1f - (state.progress * 16).coerceAtMost(1f)
+                        alpha = (1f - state.progress * 16).coerceIn(0f, 1f)
                     }
                     .clickable(onClick = state::expandSoft)
                     .fillMaxWidth()
@@ -126,7 +126,13 @@ class BottomSheetState(
     }
 
     val progress by derivedStateOf {
-        1f - (animatable.upperBound!! - animatable.value) / (animatable.upperBound!! - collapsedBound)
+        val upperBound = animatable.upperBound!!
+        val range = upperBound - collapsedBound
+        if (upperBound <= collapsedBound) {
+            0f
+        } else {
+            (1f - (upperBound - animatable.value) / range).coerceIn(0f, 1f)
+        }
     }
 
     fun collapse(animationSpec: AnimationSpec<Dp>) {
@@ -191,8 +197,8 @@ class BottomSheetState(
             }
         } else {
             val l0 = dismissedBound
-            val l1 = (collapsedBound - dismissedBound) / 2
-            val l2 = (expandedBound - collapsedBound) / 2
+            val l1 = dismissedBound + (collapsedBound - dismissedBound) / 2
+            val l2 = collapsedBound + (expandedBound - collapsedBound) / 2
             val l3 = expandedBound
 
             when (value) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +48,7 @@ import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.align
 import it.vfsfitvnm.vimusic.utils.asMediaItem
+import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.color
 import it.vfsfitvnm.vimusic.utils.forcePlay
 import it.vfsfitvnm.vimusic.utils.secondary
@@ -63,6 +65,8 @@ fun ArtistOverview(
     onAlbumClick: (String) -> Unit,
     thumbnailContent: @Composable () -> Unit,
     headerContent: @Composable (textButton: (@Composable () -> Unit)?) -> Unit,
+    hasError: Boolean = false,
+    onRetry: (() -> Unit)? = null,
 ) {
     val (colorPalette, typography) = LocalAppearance.current
     val binder = LocalPlayerServiceBinder.current
@@ -169,7 +173,12 @@ fun ArtistOverview(
                         }
                     }
 
-                    youtubeArtistPage.albums?.let { albums ->
+                    val deduplicatedAlbums = remember(youtubeArtistPage.albums) {
+                        youtubeArtistPage.albums
+                            ?.filter { it.key.isNotBlank() }
+                            ?.distinctBy(Innertube.Item::key)
+                    }
+                    deduplicatedAlbums?.takeIf { it.isNotEmpty() }?.let { albums ->
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -214,7 +223,12 @@ fun ArtistOverview(
                         }
                     }
 
-                    youtubeArtistPage.singles?.let { singles ->
+                    val deduplicatedSingles = remember(youtubeArtistPage.singles) {
+                        youtubeArtistPage.singles
+                            ?.filter { it.key.isNotBlank() }
+                            ?.distinctBy(Innertube.Item::key)
+                    }
+                    deduplicatedSingles?.takeIf { it.isNotEmpty() }?.let { singles ->
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +293,29 @@ fun ArtistOverview(
                             BasicText(
                                 text = if (attributionsIndex == -1) {
                                     description
-                                } else {
+                                } else if (hasError) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 32.dp)
+                            .padding(endPaddingValues)
+                    ) {
+                        BasicText(
+                            text = "An error has occurred",
+                            style = typography.s.secondary.center,
+                            modifier = Modifier
+                                .padding(bottom = 12.dp)
+                        )
+
+                        if (onRetry != null) {
+                            SecondaryTextButton(
+                                text = "Retry",
+                                onClick = onRetry
+                            )
+                        }
+                    }
+                } else {
                                     description.substring(0, attributionsIndex)
                                 },
                                 style = typography.xxs.secondary,
@@ -305,6 +341,28 @@ fun ArtistOverview(
                                     .padding(horizontal = 16.dp)
                                     .padding(bottom = 16.dp)
                                     .padding(endPaddingValues)
+                            )
+                        }
+                    }
+                } else if (hasError) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 32.dp)
+                            .padding(endPaddingValues)
+                    ) {
+                        BasicText(
+                            text = "An error has occurred",
+                            style = typography.s.secondary.center,
+                            modifier = Modifier
+                                .padding(bottom = 12.dp)
+                        )
+
+                        if (onRetry != null) {
+                            SecondaryTextButton(
+                                text = "Retry",
+                                onClick = onRetry
                             )
                         }
                     }

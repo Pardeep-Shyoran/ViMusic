@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import coil3.compose.AsyncImage
@@ -204,7 +205,7 @@ fun Thumbnail(
         it to (it - 64.dp).px
     }
 
-    var nullableWindow by remember {
+    var nullableWindow by remember(player) {
         mutableStateOf(player.currentWindow)
     }
 
@@ -224,6 +225,13 @@ fun Thumbnail(
                 nullableWindow = player.currentWindow
                 error = player.playerError?.takeIf {
                     player.currentMediaItem?.mediaId == mediaItem?.mediaId
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                nullableWindow = player.currentWindow
+                error = player.playerError?.takeIf {
+                    player.currentMediaItem?.mediaId == nullableWindow?.mediaItem?.mediaId
                 }
             }
 

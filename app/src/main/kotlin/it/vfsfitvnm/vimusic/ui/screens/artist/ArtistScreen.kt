@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.artist
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -10,6 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -31,6 +34,7 @@ import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
 import it.vfsfitvnm.vimusic.models.Artist
 import it.vfsfitvnm.vimusic.query
+import it.vfsfitvnm.vimusic.queueDispatcher
 import it.vfsfitvnm.vimusic.ui.components.LocalMenuState
 import it.vfsfitvnm.vimusic.ui.components.themed.Header
 import it.vfsfitvnm.vimusic.ui.components.themed.HeaderIconButton
@@ -52,6 +56,7 @@ import it.vfsfitvnm.vimusic.utils.artistScreenTabIndexKey
 import it.vfsfitvnm.vimusic.utils.asMediaItem
 import it.vfsfitvnm.vimusic.utils.forcePlay
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -71,8 +76,16 @@ fun ArtistScreen(browseId: String) {
     var artist by persist<Artist?>("artist/$browseId/artist")
 
     var artistPage by persist<Innertube.ArtistPage?>("artist/$browseId/artistPage")
+    var hasError by remember(browseId) { mutableStateOf(false) }
+    var retryCount by remember(browseId) { mutableStateOf(0) }
+    var forceRefresh by remember(browseId) { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(browseId, retryCount) {
+        if (browseId.isBlank() || browseId == "null") {
+            hasError = true
+            return@LaunchedEffect
+        }
+
         Database
             .artist(browseId)
             .combine(snapshotFlow { tabIndex }.map { it != 4 }) { artist, mustFetch -> artist to mustFetch }
@@ -80,22 +93,27 @@ fun ArtistScreen(browseId: String) {
             .collect { (currentArtist, mustFetch) ->
                 artist = currentArtist
 
-                if (artistPage == null && (currentArtist?.timestamp == null || mustFetch)) {
-                    withContext(Dispatchers.IO) {
-                        Innertube.artistPage(BrowseBody(browseId = browseId))
-                            ?.onSuccess { currentArtistPage ->
-                                artistPage = currentArtistPage
-
-                                Database.upsert(
-                                    Artist(
-                                        id = browseId,
-                                        name = currentArtistPage.name,
-                                        thumbnailUrl = currentArtistPage.thumbnail?.url,
-                                        timestamp = System.currentTimeMillis(),
-                                        bookmarkedAt = currentArtist?.bookmarkedAt
-                                    )
+                if (artistPage == null && (currentArtist?.timestamp == null || mustFetch || forceRefresh)) {
+                    forceRefresh = false
+                    hasError = false
+                    val fetchedArtistPage = withContext(Dispatchers.IO) {
+                        Innertube.artistPage(BrowseBody(browseId = browseId))?.getOrNull()
+                    }
+                    if (fetchedArtistPage != null) {
+                        artistPage = fetchedArtistPage
+                        withContext(queueDispatcher) {
+                            Database.upsert(
+                                Artist(
+                                    id = browseId,
+                                    name = fetchedArtistPage.name,
+                                    thumbnailUrl = fetchedArtistPage.thumbnail?.url,
+                                    timestamp = System.currentTimeMillis(),
+                                    bookmarkedAt = currentArtist?.bookmarkedAt
                                 )
-                            }
+                            )
+                        }
+                    } else {
+                        hasError = true
                     }
                 }
             }
@@ -107,14 +125,14 @@ fun ArtistScreen(browseId: String) {
         host {
             val thumbnailContent =
                 adaptiveThumbnailContent(
-                    artist?.timestamp == null,
+                    artist?.timestamp == null && !hasError,
                     artist?.thumbnailUrl,
                     CircleShape
                 )
 
             val headerContent: @Composable (textButton: (@Composable () -> Unit)?) -> Unit =
                 { textButton ->
-                    if (artist?.timestamp == null) {
+                    if (artist?.timestamp == null && !hasError) {
                         HeaderPlaceholder(
                             modifier = Modifier
                                 .shimmer()
@@ -123,7 +141,7 @@ fun ArtistScreen(browseId: String) {
                         val (colorPalette) = LocalAppearance.current
                         val context = LocalContext.current
 
-                        Header(title = artist?.name ?: "Unknown") {
+                        Header(title = artist?.name ?: "Artist") {
                             textButton?.invoke()
 
                             Spacer(
@@ -138,6 +156,7 @@ fun ArtistScreen(browseId: String) {
                                     R.drawable.bookmark
                                 },
                                 color = colorPalette.accent,
+                                enabled = artist != null,
                                 onClick = {
                                     val bookmarkedAt =
                                         if (artist?.bookmarkedAt == null) System.currentTimeMillis() else null
@@ -163,7 +182,11 @@ fun ArtistScreen(browseId: String) {
                                         )
                                     }
 
-                                    context.startActivity(Intent.createChooser(sendIntent, null))
+                                    try {
+                                        context.startActivity(Intent.createChooser(sendIntent, null))
+                                    } catch (_: ActivityNotFoundException) {
+                                        context.toast("Couldn't find an application to share")
+                                    }
                                 }
                             )
                         }
@@ -193,6 +216,12 @@ fun ArtistScreen(browseId: String) {
                             onViewAllSongsClick = { tabIndex = 1 },
                             onViewAllAlbumsClick = { tabIndex = 2 },
                             onViewAllSinglesClick = { tabIndex = 3 },
+                            hasError = hasError,
+                            onRetry = {
+                                hasError = false
+                                forceRefresh = true
+                                retryCount++
+                            },
                         )
 
                         1 -> {
@@ -204,15 +233,15 @@ fun ArtistScreen(browseId: String) {
                             ItemsPage(
                                 tag = "artist/$browseId/songs",
                                 headerContent = headerContent,
-                                itemsPageProvider = artistPage?.let {
+                                itemsPageProvider = artistPage?.let { page ->
                                     ({ continuation ->
                                         continuation?.let {
                                             Innertube.itemsPage(
                                                 body = ContinuationBody(continuation = continuation),
                                                 fromMusicResponsiveListItemRenderer = Innertube.SongItem::from,
                                             )
-                                        } ?: artistPage
-                                            ?.songsEndpoint
+                                        } ?: page
+                                            .songsEndpoint
                                             ?.takeIf { it.browseId != null }
                                             ?.let { endpoint ->
                                                 Innertube.itemsPage(
@@ -225,11 +254,17 @@ fun ArtistScreen(browseId: String) {
                                             }
                                         ?: Result.success(
                                             Innertube.ItemsPage(
-                                                items = artistPage?.songs,
+                                                items = page.songs,
                                                 continuation = null
                                             )
                                         )
                                     })
+                                },
+                                hasParentError = hasError,
+                                onRetryParent = {
+                                    hasError = false
+                                    forceRefresh = true
+                                    retryCount++
                                 },
                                 itemContent = { song ->
                                     SongItem(
@@ -268,15 +303,15 @@ fun ArtistScreen(browseId: String) {
                                 tag = "artist/$browseId/albums",
                                 headerContent = headerContent,
                                 emptyItemsText = "This artist didn't release any album",
-                                itemsPageProvider = artistPage?.let {
+                                itemsPageProvider = artistPage?.let { page ->
                                     ({ continuation ->
                                         continuation?.let {
                                             Innertube.itemsPage(
                                                 body = ContinuationBody(continuation = continuation),
                                                 fromMusicTwoRowItemRenderer = Innertube.AlbumItem::from,
                                             )
-                                        } ?: artistPage
-                                            ?.albumsEndpoint
+                                        } ?: page
+                                            .albumsEndpoint
                                             ?.takeIf { it.browseId != null }
                                             ?.let { endpoint ->
                                                 Innertube.itemsPage(
@@ -289,11 +324,17 @@ fun ArtistScreen(browseId: String) {
                                             }
                                         ?: Result.success(
                                             Innertube.ItemsPage(
-                                                items = artistPage?.albums,
+                                                items = page.albums,
                                                 continuation = null
                                             )
                                         )
                                     })
+                                },
+                                hasParentError = hasError,
+                                onRetryParent = {
+                                    hasError = false
+                                    forceRefresh = true
+                                    retryCount++
                                 },
                                 itemContent = { album ->
                                     AlbumItem(
@@ -318,15 +359,15 @@ fun ArtistScreen(browseId: String) {
                                 tag = "artist/$browseId/singles",
                                 headerContent = headerContent,
                                 emptyItemsText = "This artist didn't release any single",
-                                itemsPageProvider = artistPage?.let {
+                                itemsPageProvider = artistPage?.let { page ->
                                     ({ continuation ->
                                         continuation?.let {
                                             Innertube.itemsPage(
                                                 body = ContinuationBody(continuation = continuation),
                                                 fromMusicTwoRowItemRenderer = Innertube.AlbumItem::from,
                                             )
-                                        } ?: artistPage
-                                            ?.singlesEndpoint
+                                        } ?: page
+                                            .singlesEndpoint
                                             ?.takeIf { it.browseId != null }
                                             ?.let { endpoint ->
                                                 Innertube.itemsPage(
@@ -339,11 +380,17 @@ fun ArtistScreen(browseId: String) {
                                             }
                                         ?: Result.success(
                                             Innertube.ItemsPage(
-                                                items = artistPage?.singles,
+                                                items = page.singles,
                                                 continuation = null
                                             )
                                         )
                                     })
+                                },
+                                hasParentError = hasError,
+                                onRetryParent = {
+                                    hasError = false
+                                    forceRefresh = true
+                                    retryCount++
                                 },
                                 itemContent = { album ->
                                     AlbumItem(

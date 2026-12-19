@@ -2,6 +2,7 @@ package it.vfsfitvnm.vimusic.ui.screens.searchresult
 
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +17,12 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import it.vfsfitvnm.compose.persist.persist
@@ -27,10 +31,12 @@ import it.vfsfitvnm.innertube.utils.plus
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
 import it.vfsfitvnm.vimusic.ui.components.ShimmerHost
 import it.vfsfitvnm.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
+import it.vfsfitvnm.vimusic.ui.components.themed.SecondaryTextButton
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.secondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 @ExperimentalAnimationApi
@@ -45,34 +51,66 @@ inline fun <T : Innertube.Item> ItemsPage(
     continuationPlaceholderCount: Int = 3,
     emptyItemsText: String = "No items found",
     noinline itemsPageProvider: (suspend (String?) -> Result<Innertube.ItemsPage<T>?>?)? = null,
+    hasParentError: Boolean = false,
+    noinline onRetryParent: (() -> Unit)? = null,
 ) {
     val (_, typography) = LocalAppearance.current
 
-    val updatedItemsPageProvider by rememberUpdatedState(itemsPageProvider)
+    val updatedItemsPageProvider = rememberUpdatedState(itemsPageProvider)
+    val hasProvider = itemsPageProvider != null
 
     val lazyListState = rememberLazyListState()
 
     var itemsPage by persist<Innertube.ItemsPage<T>?>(tag)
+    var isError by remember(tag) { mutableStateOf(false) }
+    var retryCount by remember(tag) { mutableStateOf(0) }
 
-    LaunchedEffect(lazyListState, updatedItemsPageProvider) {
-        val currentItemsPageProvider = updatedItemsPageProvider ?: return@LaunchedEffect
+    LaunchedEffect(tag, lazyListState, hasProvider, retryCount) {
+        if (!hasProvider) return@LaunchedEffect
+        isError = false
 
-        snapshotFlow { lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" } }
-            .collect { shouldLoadMore ->
-                if (!shouldLoadMore) return@collect
+        snapshotFlow {
+            val isLoadingVisible =
+                lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
+            isLoadingVisible to itemsPage?.continuation
+        }
+            .distinctUntilChanged()
+            .collect { (shouldLoadMore, continuation) ->
+                if (!shouldLoadMore || isError) return@collect
+                if (itemsPage != null && continuation == null) return@collect
 
-                withContext(Dispatchers.IO) {
-                    currentItemsPageProvider(itemsPage?.continuation)
-                }?.onSuccess {
-                    if (it == null) {
-                        if (itemsPage == null) {
-                            itemsPage = Innertube.ItemsPage(null, null)
+                val provider = updatedItemsPageProvider.value ?: return@collect
+                val result = withContext(Dispatchers.IO) {
+                    provider(continuation)
+                }
+
+                if (result == null) {
+                    isError = true
+                } else {
+                    result.onSuccess { page ->
+                        if (page == null) {
+                            if (itemsPage == null) {
+                                itemsPage = Innertube.ItemsPage(null, null)
+                            } else {
+                                isError = true
+                            }
+                        } else {
+                            isError = false
+                            itemsPage += page
                         }
-                    } else {
-                        itemsPage += it
+                    }.onFailure {
+                        isError = true
                     }
                 }
             }
+    }
+
+    val showError = isError || (itemsPageProvider == null && hasParentError)
+    val renderedItems = remember(itemsPage?.items) {
+        itemsPage?.items
+            ?.filter { it.key.isNotBlank() }
+            ?.distinctBy(Innertube.Item::key)
+            .orEmpty()
     }
 
     Box {
@@ -91,12 +129,12 @@ inline fun <T : Innertube.Item> ItemsPage(
             }
 
             items(
-                items = itemsPage?.items ?: emptyList(),
+                items = renderedItems,
                 key = Innertube.Item::key,
                 itemContent = itemContent
             )
 
-            if (itemsPage != null && itemsPage?.items.isNullOrEmpty()) {
+            if (itemsPage != null && renderedItems.isEmpty() && itemsPage?.continuation == null && !showError) {
                 item(key = "empty") {
                     BasicText(
                         text = emptyItemsText,
@@ -108,9 +146,37 @@ inline fun <T : Innertube.Item> ItemsPage(
                 }
             }
 
-            if (!(itemsPage != null && itemsPage?.continuation == null)) {
+            if (showError) {
+                item(key = "error") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 32.dp)
+                    ) {
+                        BasicText(
+                            text = "An error has occurred",
+                            style = typography.s.secondary.center,
+                            modifier = Modifier
+                                .padding(bottom = 12.dp)
+                        )
+
+                        SecondaryTextButton(
+                            text = "Retry",
+                            onClick = {
+                                if (itemsPageProvider == null && hasParentError) {
+                                    onRetryParent?.invoke()
+                                } else {
+                                    isError = false
+                                    retryCount++
+                                }
+                            }
+                        )
+                    }
+                }
+            } else if (!(itemsPage != null && itemsPage?.continuation == null)) {
                 item(key = "loading") {
-                    val isFirstLoad = itemsPage?.items.isNullOrEmpty()
+                    val isFirstLoad = renderedItems.isEmpty()
                     ShimmerHost(
                         modifier = Modifier
                             .run {

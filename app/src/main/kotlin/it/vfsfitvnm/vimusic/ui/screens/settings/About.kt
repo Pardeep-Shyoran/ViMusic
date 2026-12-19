@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.settings
 
+import android.content.ActivityNotFoundException
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import it.vfsfitvnm.vimusic.BuildConfig
@@ -36,6 +38,7 @@ import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.secondary
 import it.vfsfitvnm.vimusic.utils.semiBold
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,15 +92,21 @@ private suspend fun fetchLatestRelease(): GitHubRelease = withContext(Dispatcher
         val responseText = connection.inputStream.bufferedReader().use { it.readText() }
         val json = JSONObject(responseText)
 
-        val tagName = json.optString("tag_name").trim()
+        val tagName = if (json.isNull("tag_name")) "" else json.optString("tag_name").trim()
         if (tagName.isEmpty()) {
             throw IOException("Missing release version")
         }
 
         val normalizedVersion = tagName.removePrefix("v").removePrefix("V")
-        val name = json.optString("name").trim().ifEmpty { "v$normalizedVersion" }
-        val body = json.optString("body").trim().ifEmpty { "No release notes provided." }
-        val releaseUrl = validateGitHubReleaseUrl(json.optString("html_url"))
+        val name = (if (json.isNull("name")) "" else json.optString("name"))
+            .trim()
+            .ifEmpty { "v$normalizedVersion" }
+        val body = (if (json.isNull("body")) "" else json.optString("body"))
+            .trim()
+            .ifEmpty { "No release notes provided." }
+        val releaseUrl = validateGitHubReleaseUrl(
+            if (json.isNull("html_url")) null else json.optString("html_url")
+        )
 
         GitHubRelease(
             version = normalizedVersion,
@@ -147,8 +156,16 @@ private fun isNewerVersion(latest: String, current: String): Boolean {
 @Composable
 fun About() {
     val (colorPalette, typography) = LocalAppearance.current
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val coroutineScope = rememberCoroutineScope()
+    val openUriSafely: (String) -> Unit = { url ->
+        try {
+            uriHandler.openUri(url)
+        } catch (_: ActivityNotFoundException) {
+            context.toast("Couldn't find an application to open link")
+        }
+    }
 
     var isChecking by remember { mutableStateOf(false) }
     var updateStatus by remember {
@@ -210,7 +227,7 @@ fun About() {
                         primary = true,
                         onClick = {
                             showUpdateDialog = false
-                            uriHandler.openUri(validateGitHubReleaseUrl(release.releaseUrl))
+                            openUriSafely(validateGitHubReleaseUrl(release.releaseUrl))
                         }
                     )
                 }
@@ -278,7 +295,7 @@ fun About() {
             title = "Pardeep Shyoran (@Pardeep-Shyoran)",
             text = "GitHub profile",
             onClick = {
-                uriHandler.openUri("https://github.com/Pardeep-Shyoran")
+                openUriSafely("https://github.com/Pardeep-Shyoran")
             }
         )
 
@@ -290,7 +307,7 @@ fun About() {
             title = "GitHub Repository",
             text = "View the source code and releases",
             onClick = {
-                uriHandler.openUri("https://github.com/Pardeep-Shyoran/ViMusic")
+                openUriSafely("https://github.com/Pardeep-Shyoran/ViMusic")
             }
         )
 
@@ -302,7 +319,7 @@ fun About() {
             title = "Upstream ViMusic",
             text = "Original app created by vfsfitvnm",
             onClick = {
-                uriHandler.openUri("https://github.com/vfsfitvnm/ViMusic")
+                openUriSafely("https://github.com/vfsfitvnm/ViMusic")
             }
         )
 
@@ -310,7 +327,7 @@ fun About() {
             title = "Modern Player UI",
             text = "UI design inspired by haturatu/ViMusic",
             onClick = {
-                uriHandler.openUri("https://github.com/haturatu/ViMusic")
+                openUriSafely("https://github.com/haturatu/ViMusic")
             }
         )
 
@@ -322,7 +339,7 @@ fun About() {
             title = "Report an issue",
             text = "You will be redirected to GitHub",
             onClick = {
-                uriHandler.openUri("https://github.com/Pardeep-Shyoran/ViMusic/issues/new?assignees=&labels=bug&template=bug_report.yaml")
+                openUriSafely("https://github.com/Pardeep-Shyoran/ViMusic/issues/new?assignees=&labels=bug&template=bug_report.yaml")
             }
         )
 
@@ -330,7 +347,7 @@ fun About() {
             title = "Request a feature or suggest an idea",
             text = "You will be redirected to GitHub",
             onClick = {
-                uriHandler.openUri("https://github.com/Pardeep-Shyoran/ViMusic/issues/new?assignees=&labels=enhancement&template=feature_request.yaml")
+                openUriSafely("https://github.com/Pardeep-Shyoran/ViMusic/issues/new?assignees=&labels=enhancement&template=feature_request.yaml")
             }
         )
     }

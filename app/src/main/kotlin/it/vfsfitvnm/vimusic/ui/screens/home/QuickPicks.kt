@@ -168,6 +168,14 @@ fun QuickPicks(
             )
 
             relatedPageResult?.getOrNull()?.takeUnless(Innertube.RelatedPage::isEmpty)?.let { related ->
+                val deduplicatedSongs = remember(related.songs, trending) {
+                    related.songs
+                        ?.dropLast(if (trending == null) 0 else 1)
+                        ?.filter { it.key.isNotBlank() }
+                        ?.distinctBy(Innertube.Item::key)
+                        .orEmpty()
+                }
+
                 LazyHorizontalGrid(
                     state = quickPicksLazyGridState,
                     rows = GridCells.Fixed(4),
@@ -223,8 +231,7 @@ fun QuickPicks(
                     }
 
                     items(
-                        items = related.songs?.dropLast(if (trending == null) 0 else 1)
-                            ?: emptyList(),
+                        items = deduplicatedSongs,
                         key = Innertube.SongItem::key
                     ) { song ->
                         SongItem(
@@ -256,7 +263,12 @@ fun QuickPicks(
                     }
                 }
 
-                related.albums?.let { albums ->
+                val deduplicatedAlbums = remember(related.albums) {
+                    related.albums
+                        ?.filter { it.key.isNotBlank() }
+                        ?.distinctBy(Innertube.Item::key)
+                }
+                deduplicatedAlbums?.takeIf { it.isNotEmpty() }?.let { albums ->
                     BasicText(
                         text = "Related albums",
                         style = typography.m.semiBold,
@@ -280,7 +292,12 @@ fun QuickPicks(
                     }
                 }
 
-                related.artists?.let { artists ->
+                val deduplicatedArtists = remember(related.artists) {
+                    related.artists
+                        ?.filter { it.key.isNotBlank() }
+                        ?.distinctBy(Innertube.Item::key)
+                }
+                deduplicatedArtists?.takeIf { it.isNotEmpty() }?.let { artists ->
                     BasicText(
                         text = "Similar artists",
                         style = typography.m.semiBold,
@@ -304,7 +321,12 @@ fun QuickPicks(
                     }
                 }
 
-                related.playlists?.let { playlists ->
+                val deduplicatedPlaylists = remember(related.playlists) {
+                    related.playlists
+                        ?.filter { it.key.isNotBlank() }
+                        ?.distinctBy(Innertube.Item::key)
+                }
+                deduplicatedPlaylists?.takeIf { it.isNotEmpty() }?.let { playlists ->
                     BasicText(
                         text = "Playlists you might like",
                         style = typography.m.semiBold,

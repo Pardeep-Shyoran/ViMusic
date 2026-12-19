@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -22,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import it.vfsfitvnm.compose.persist.persistList
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerAwareWindowInsets
@@ -54,6 +57,8 @@ fun AlbumSongs(
     browseId: String,
     headerContent: @Composable (textButton: (@Composable () -> Unit)?) -> Unit,
     thumbnailContent: @Composable () -> Unit,
+    hasError: Boolean = false,
+    onRetry: (() -> Unit)? = null,
 ) {
     val (colorPalette, typography) = LocalAppearance.current
     val binder = LocalPlayerServiceBinder.current
@@ -61,7 +66,7 @@ fun AlbumSongs(
 
     var songs by persistList<Song>("album/$browseId/songs")
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(browseId) {
         Database.albumSongs(browseId).collect { songs = it }
     }
 
@@ -94,7 +99,7 @@ fun AlbumSongs(
                             )
                         }
 
-                        if (!isLandscape) {
+                        if (!isLandscape && !(songs.isEmpty() && hasError)) {
                             thumbnailContent()
                         }
                     }
@@ -142,13 +147,38 @@ fun AlbumSongs(
                 }
 
                 if (songs.isEmpty()) {
-                    item(key = "loading") {
-                        ShimmerHost(
-                            modifier = Modifier
-                                .fillParentMaxSize()
-                        ) {
-                            repeat(4) {
-                                SongItemPlaceholder(thumbnailSizeDp = Dimensions.thumbnails.song)
+                    if (hasError) {
+                        item(key = "error") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 32.dp)
+                            ) {
+                                BasicText(
+                                    text = "An error has occurred",
+                                    style = typography.s.secondary.center,
+                                    modifier = Modifier
+                                        .padding(bottom = 12.dp)
+                                )
+
+                                if (onRetry != null) {
+                                    SecondaryTextButton(
+                                        text = "Retry",
+                                        onClick = onRetry
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "loading") {
+                            ShimmerHost(
+                                modifier = Modifier
+                                    .fillParentMaxSize()
+                            ) {
+                                repeat(4) {
+                                    SongItemPlaceholder(thumbnailSizeDp = Dimensions.thumbnails.song)
+                                }
                             }
                         }
                     }

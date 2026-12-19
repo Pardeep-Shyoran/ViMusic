@@ -18,9 +18,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import it.vfsfitvnm.compose.persist.persist
 import it.vfsfitvnm.innertube.Innertube
@@ -61,9 +63,10 @@ import it.vfsfitvnm.vimusic.utils.completed
 import it.vfsfitvnm.vimusic.utils.enqueue
 import it.vfsfitvnm.vimusic.utils.forcePlayAtIndex
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @ExperimentalAnimationApi
@@ -74,12 +77,14 @@ fun LocalPlaylistSongs(
     onDelete: () -> Unit,
 ) {
     val (colorPalette) = LocalAppearance.current
+    val context = LocalContext.current
     val binder = LocalPlayerServiceBinder.current
     val menuState = LocalMenuState.current
+    val coroutineScope = rememberCoroutineScope()
 
     var playlistWithSongs by persist<PlaylistWithSongs?>("localPlaylist/$playlistId/playlistWithSongs")
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(playlistId) {
         Database.playlistWithSongs(playlistId).filterNotNull().collect { playlistWithSongs = it }
     }
 
@@ -182,26 +187,32 @@ fun LocalPlaylistSongs(
                                             text = "Sync",
                                             onClick = {
                                                 menuState.hide()
-                                                transaction {
-                                                    runBlocking(Dispatchers.IO) {
-                                                        withContext(Dispatchers.IO) {
-                                                            Innertube.playlistPage(BrowseBody(browseId = browseId))
-                                                                ?.completed()
-                                                        }
-                                                    }?.getOrNull()?.let { remotePlaylist ->
+                                                coroutineScope.launch {
+                                                    val remotePlaylist = withContext(Dispatchers.IO) {
+                                                        Innertube.playlistPage(BrowseBody(browseId = browseId))
+                                                            ?.completed()
+                                                            ?.getOrNull()
+                                                    }
+                                                    val remoteSongs = remotePlaylist?.songsPage?.items
+                                                    if (remoteSongs == null) {
+                                                        context.toast("Failed to sync playlist")
+                                                        return@launch
+                                                    }
+
+                                                    transaction {
                                                         Database.clearPlaylist(playlistId)
 
-                                                        remotePlaylist.songsPage
-                                                            ?.items
-                                                            ?.map(Innertube.SongItem::asMediaItem)
-                                                            ?.onEach(Database::insert)
-                                                            ?.mapIndexed { position, mediaItem ->
+                                                        remoteSongs
+                                                            .map(Innertube.SongItem::asMediaItem)
+                                                            .onEach(Database::insert)
+                                                            .mapIndexed { position, mediaItem ->
                                                                 SongPlaylistMap(
                                                                     songId = mediaItem.mediaId,
                                                                     playlistId = playlistId,
                                                                     position = position
                                                                 )
-                                                            }?.let(Database::insertSongPlaylistMaps)
+                                                            }
+                                                            .let(Database::insertSongPlaylistMaps)
                                                     }
                                                 }
                                             }

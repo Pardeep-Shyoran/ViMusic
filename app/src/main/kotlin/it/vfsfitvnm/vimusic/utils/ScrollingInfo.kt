@@ -4,11 +4,12 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 
 data class ScrollingInfo(
     val isScrollingDown: Boolean = false,
@@ -20,74 +21,66 @@ data class ScrollingInfo(
 }
 
 @Composable
-fun LazyListState.scrollingInfo(): ScrollingInfo {
-    var previousIndex by remember(this) {
-        mutableStateOf(firstVisibleItemIndex)
+private fun rememberScrollDirectionInfo(
+    key: Any,
+    indexProvider: () -> Int,
+    scrollOffsetProvider: () -> Int,
+    isFarProvider: () -> Boolean
+): ScrollingInfo {
+    var scrollingInfo by remember(key) {
+        mutableStateOf(
+            ScrollingInfo(
+                isScrollingDown = false,
+                isFar = isFarProvider()
+            )
+        )
     }
 
-    var previousScrollOffset by remember(this) {
-        mutableStateOf(firstVisibleItemScrollOffset)
-    }
+    LaunchedEffect(key) {
+        var previousIndex = indexProvider()
+        var previousScrollOffset = scrollOffsetProvider()
 
-    return remember(this) {
-        derivedStateOf {
-            val isScrollingDown = if (previousIndex == firstVisibleItemIndex) {
-                firstVisibleItemScrollOffset > previousScrollOffset
-            } else {
-                firstVisibleItemIndex > previousIndex
+        snapshotFlow {
+            Triple(
+                indexProvider(),
+                scrollOffsetProvider(),
+                isFarProvider()
+            )
+        }.collect { (currentIndex, currentScrollOffset, isFar) ->
+            val isScrollingDown = when {
+                currentIndex != previousIndex -> currentIndex > previousIndex
+                currentScrollOffset != previousScrollOffset -> currentScrollOffset > previousScrollOffset
+                else -> scrollingInfo.isScrollingDown
             }
-
-            val isFar = firstVisibleItemIndex > layoutInfo.visibleItemsInfo.size
-
-            previousIndex = firstVisibleItemIndex
-            previousScrollOffset = firstVisibleItemScrollOffset
-
-            ScrollingInfo(isScrollingDown, isFar)
+            previousIndex = currentIndex
+            previousScrollOffset = currentScrollOffset
+            scrollingInfo = ScrollingInfo(isScrollingDown = isScrollingDown, isFar = isFar)
         }
-    }.value
+    }
+
+    return scrollingInfo
 }
 
 @Composable
-fun LazyGridState.scrollingInfo(): ScrollingInfo {
-    var previousIndex by remember(this) {
-        mutableStateOf(firstVisibleItemIndex)
-    }
-
-    var previousScrollOffset by remember(this) {
-        mutableStateOf(firstVisibleItemScrollOffset)
-    }
-
-    return remember(this) {
-        derivedStateOf {
-            val isScrollingDown = if (previousIndex == firstVisibleItemIndex) {
-                firstVisibleItemScrollOffset > previousScrollOffset
-            } else {
-                firstVisibleItemIndex > previousIndex
-            }
-
-            val isFar = firstVisibleItemIndex > layoutInfo.visibleItemsInfo.size
-
-            previousIndex = firstVisibleItemIndex
-            previousScrollOffset = firstVisibleItemScrollOffset
-
-            ScrollingInfo(isScrollingDown, isFar)
-        }
-    }.value
-}
+fun LazyListState.scrollingInfo(): ScrollingInfo = rememberScrollDirectionInfo(
+    key = this,
+    indexProvider = ::firstVisibleItemIndex,
+    scrollOffsetProvider = ::firstVisibleItemScrollOffset,
+    isFarProvider = { firstVisibleItemIndex > layoutInfo.visibleItemsInfo.size }
+)
 
 @Composable
-fun ScrollState.scrollingInfo(): ScrollingInfo {
-    var previousValue by remember(this) {
-        mutableStateOf(value)
-    }
+fun LazyGridState.scrollingInfo(): ScrollingInfo = rememberScrollDirectionInfo(
+    key = this,
+    indexProvider = ::firstVisibleItemIndex,
+    scrollOffsetProvider = ::firstVisibleItemScrollOffset,
+    isFarProvider = { firstVisibleItemIndex > layoutInfo.visibleItemsInfo.size }
+)
 
-    return remember(this) {
-        derivedStateOf {
-            val isScrollingDown = value > previousValue
-
-            previousValue = value
-
-            ScrollingInfo(isScrollingDown, false)
-        }
-    }.value
-}
+@Composable
+fun ScrollState.scrollingInfo(): ScrollingInfo = rememberScrollDirectionInfo(
+    key = this,
+    indexProvider = { 0 },
+    scrollOffsetProvider = ::value,
+    isFarProvider = { false }
+)

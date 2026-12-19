@@ -15,6 +15,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.EOFException
 import java.io.IOException
@@ -292,15 +293,34 @@ object NewPipeExtractorClient {
             )
         }
 
-        val audioStreams = getPlayableAudioStreams(streamInfo)
+        val isLiveStream = streamInfo.isLiveStream()
+        val progressiveAudioStreams = getPlayableAudioStreams(streamInfo, allowLiveAdaptive = false)
+        val progressiveMuxedStreams = if (progressiveAudioStreams.isEmpty()) {
+            getPlayableMuxedVideoStreams(streamInfo, allowLiveAdaptive = false)
+        } else {
+            emptyList()
+        }
+
+        val audioStreams = if (progressiveAudioStreams.isNotEmpty() || progressiveMuxedStreams.isNotEmpty() || !isLiveStream) {
+            progressiveAudioStreams
+        } else {
+            getPlayableAudioStreams(streamInfo, allowLiveAdaptive = true)
+        }
         val audioStream = selectDefaultAudioStream(audioStreams)
-        val videoStream = if (audioStream == null) {
-            selectDefaultMuxedVideoStream(getPlayableMuxedVideoStreams(streamInfo))
+        val videoStream = when {
+            audioStream != null -> null
+            progressiveMuxedStreams.isNotEmpty() -> selectDefaultMuxedVideoStream(progressiveMuxedStreams)
+            isLiveStream -> selectDefaultMuxedVideoStream(getPlayableMuxedVideoStreams(streamInfo, allowLiveAdaptive = true))
+            else -> null
+        }
+        val liveManifestUrl = if (audioStream == null && videoStream == null && isLiveStream) {
+            streamInfo.dashMpdUrl?.takeIf { it.isNotBlank() }
+                ?: streamInfo.hlsUrl?.takeIf { it.isNotBlank() }
         } else {
             null
         }
 
-        if (audioStream == null && videoStream == null) {
+        if (audioStream == null && videoStream == null && liveManifestUrl == null) {
             throw ExtractionException(
                 "No playable audio stream found for $videoId; " +
                     "audio=${streamInfo.audioStreams?.size ?: 0} " +
@@ -313,7 +333,8 @@ object NewPipeExtractorClient {
             streamInfo = streamInfo,
             audioStreams = audioStreams,
             audioStream = audioStream,
-            videoStream = videoStream
+            videoStream = videoStream,
+            liveManifestUrl = liveManifestUrl
         )
     }
 
@@ -338,24 +359,47 @@ object NewPipeExtractorClient {
         }
     }
 
-    private fun getPlayableAudioStreams(streamInfo: StreamInfo): List<AudioStream> =
-        streamInfo.audioStreams
+    private fun StreamInfo.isLiveStream(): Boolean =
+        streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM
+
+    private fun getPlayableAudioStreams(
+        streamInfo: StreamInfo,
+        allowLiveAdaptive: Boolean = false
+    ): List<AudioStream> = filterPlayableAudioStreams(streamInfo.audioStreams, allowLiveAdaptive)
+
+    internal fun filterPlayableAudioStreams(
+        streams: List<AudioStream>?,
+        allowLiveAdaptive: Boolean = false
+    ): List<AudioStream> =
+        streams
             ?.filter { stream ->
                 stream.isUrl &&
-                    stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                    stream.deliveryMethod.isSupported(allowLiveAdaptive) &&
                     stream.isPlayable()
             }
             .orEmpty()
 
-    private fun getPlayableMuxedVideoStreams(streamInfo: StreamInfo): List<VideoStream> =
-        streamInfo.videoStreams
+    private fun getPlayableMuxedVideoStreams(
+        streamInfo: StreamInfo,
+        allowLiveAdaptive: Boolean = false
+    ): List<VideoStream> = filterPlayableMuxedVideoStreams(streamInfo.videoStreams, allowLiveAdaptive)
+
+    internal fun filterPlayableMuxedVideoStreams(
+        streams: List<VideoStream>?,
+        allowLiveAdaptive: Boolean = false
+    ): List<VideoStream> =
+        streams
             ?.filter { stream ->
                 !stream.isVideoOnly() &&
                     stream.isUrl &&
-                    stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                    stream.deliveryMethod.isSupported(allowLiveAdaptive) &&
                     stream.isPlayable()
             }
             .orEmpty()
+
+    private fun DeliveryMethod.isSupported(allowLiveAdaptive: Boolean): Boolean =
+        this == DeliveryMethod.PROGRESSIVE_HTTP ||
+            (allowLiveAdaptive && (this == DeliveryMethod.DASH || this == DeliveryMethod.HLS))
 
     private fun Stream.isPlayable(): Boolean {
         if (deliveryMethod == DeliveryMethod.TORRENT) return false
@@ -385,7 +429,7 @@ object NewPipeExtractorClient {
 
     private fun MediaFormat?.audioQualityRank() = when (this) {
         MediaFormat.MP3 -> 0
-        MediaFormat.WEBMA -> 1
+        MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> 1
         MediaFormat.M4A -> 2
         else -> -1
     }
@@ -414,5 +458,6 @@ data class NewPipeAudioResult(
     val streamInfo: StreamInfo,
     val audioStreams: List<AudioStream>,
     val audioStream: AudioStream?,
-    val videoStream: VideoStream?
+    val videoStream: VideoStream?,
+    val liveManifestUrl: String? = null
 )

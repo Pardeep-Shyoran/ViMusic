@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.components.themed
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -72,6 +73,7 @@ import it.vfsfitvnm.vimusic.utils.formatAsDuration
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.semiBold
 import it.vfsfitvnm.vimusic.utils.thumbnail
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlin.system.measureTimeMillis
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -184,7 +186,20 @@ fun QueuedMediaItemMenu(
         mediaItem = mediaItem,
         onDismiss = onDismiss,
         onRemoveFromQueue = if (indexInQueue != null) ({
-            binder?.player?.removeMediaItem(indexInQueue)
+            val player = binder?.player
+            if (player != null) {
+                val count = player.mediaItemCount
+                val targetIndex = when {
+                    indexInQueue in 0 until count &&
+                        player.getMediaItemAt(indexInQueue).mediaId == mediaItem.mediaId -> indexInQueue
+                    else -> (0 until count).firstOrNull { index ->
+                        player.getMediaItemAt(index).mediaId == mediaItem.mediaId
+                    }
+                }
+                if (targetIndex != null) {
+                    player.removeMediaItem(targetIndex)
+                }
+            }
         }) else null,
         modifier = modifier
     )
@@ -250,7 +265,11 @@ fun BaseMediaItemMenu(
                 )
             }
 
-            context.startActivity(Intent.createChooser(sendIntent, null))
+            try {
+                context.startActivity(Intent.createChooser(sendIntent, null))
+            } catch (_: ActivityNotFoundException) {
+                context.toast("Couldn't find an application to share")
+            }
         },
         modifier = modifier
     )
@@ -685,7 +704,7 @@ fun MediaItemMenu(
                                 BasicText(
                                     text = "${formatAsDuration(it)} left",
                                     style = typography.xxs.medium,
-                                    modifier = modifier
+                                    modifier = Modifier
                                         .background(
                                             color = colorPalette.background0,
                                             shape = RoundedCornerShape(16.dp)

@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -25,6 +26,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -37,7 +39,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -64,7 +65,7 @@ import it.vfsfitvnm.vimusic.utils.align
 import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.medium
 import it.vfsfitvnm.vimusic.utils.pauseSearchHistoryKey
-import it.vfsfitvnm.vimusic.utils.preferences
+import it.vfsfitvnm.vimusic.utils.rememberPreference
 import it.vfsfitvnm.vimusic.utils.secondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -78,27 +79,31 @@ fun OnlineSearch(
     onViewPlaylist: (String) -> Unit,
     decorationBox: @Composable (@Composable () -> Unit) -> Unit
 ) {
-    val context = LocalContext.current
-
     val (colorPalette, typography) = LocalAppearance.current
+    val pauseSearchHistory by rememberPreference(pauseSearchHistoryKey, false)
 
     var history by persistList<SearchQuery>("search/online/history")
 
-    LaunchedEffect(textFieldValue.text) {
-        if (!context.preferences.getBoolean(pauseSearchHistoryKey, false)) {
+    LaunchedEffect(textFieldValue.text, pauseSearchHistory) {
+        if (pauseSearchHistory) {
+            history = emptyList()
+        } else {
             Database.queries("%${textFieldValue.text}%")
-                .distinctUntilChanged { old, new -> old.size == new.size }
+                .distinctUntilChanged()
                 .collect { history = it }
         }
     }
 
     var suggestionsResult by persist<Result<List<String>?>?>("search/online/suggestionsResult")
+    var suggestionsRetryCount by remember { mutableStateOf(0) }
 
-    LaunchedEffect(textFieldValue.text) {
+    LaunchedEffect(textFieldValue.text, suggestionsRetryCount) {
         if (textFieldValue.text.isNotEmpty()) {
             delay(200)
             suggestionsResult =
                 Innertube.searchSuggestions(SearchSuggestionsBody(input = textFieldValue.text))
+        } else {
+            suggestionsResult = null
         }
     }
 
@@ -110,7 +115,11 @@ fun OnlineSearch(
             "https://m.youtube.com/playlist?"
         ).any(textFieldValue.text::startsWith)
 
-        if (isPlaylistUrl) textFieldValue.text.toUri().getQueryParameter("list") else null
+        if (isPlaylistUrl) {
+            textFieldValue.text.toUri().getQueryParameter("list")?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
     }
 
     val rippleIndication = rememberThemeRipple(bounded = false)
@@ -341,16 +350,26 @@ fun OnlineSearch(
                     }
                 }
             } ?: suggestionsResult?.exceptionOrNull()?.let {
-                item {
-                    Box(
+                item(key = "error") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 32.dp)
                     ) {
                         BasicText(
                             text = "An error has occurred.",
                             style = typography.s.secondary.center,
                             modifier = Modifier
-                                .align(Alignment.Center)
+                                .padding(bottom = 12.dp)
+                        )
+
+                        SecondaryTextButton(
+                            text = "Retry",
+                            onClick = {
+                                suggestionsResult = null
+                                suggestionsRetryCount++
+                            }
                         )
                     }
                 }

@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -26,6 +27,7 @@ import it.vfsfitvnm.vimusic.extractor.NewPipeExtractorClient
 import it.vfsfitvnm.vimusic.extractor.extractYouTubeVideoId
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 
 internal fun isStreamFullyCached(cache: Cache, mediaId: String): Boolean {
@@ -63,9 +65,12 @@ class NewPipeAudioMediaSourceFactory(
             mediaItem
         } else {
             val normalizedId = extractYouTubeVideoId(mediaItem.mediaId) ?: mediaItem.mediaId
+            val preloaded = synchronized(preloadedResultsLock) {
+                preloadedResults[normalizedId]?.takeIf { it.isFresh() }?.result
+            }
             mediaItem.buildUpon()
                 .setUri(normalizedId)
-                .setMimeType(null)
+                .setMimeType(preloaded?.resolvedMimeType())
                 .setCustomCacheKey(normalizedId)
                 .build()
         }
@@ -176,21 +181,43 @@ class NewPipeAudioMediaSourceFactory(
         return result
     }
 
-    private fun resolvePlaybackUri(result: NewPipeAudioResult): Uri {
-        val rawUrl = result.videoStream?.content ?: run {
-            val audioStream = result.audioStream
-                ?: throw PlayableFormatNotFoundException("No audio or muxed video stream available")
-
-            if (!audioStream.isUrl || audioStream.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) {
+    internal fun resolvePlaybackUri(result: NewPipeAudioResult): Uri {
+        val isLiveStream = result.streamInfo.streamType == StreamType.LIVE_STREAM ||
+            result.streamInfo.streamType == StreamType.AUDIO_LIVE_STREAM
+        val rawUrl = result.videoStream?.let { videoStream ->
+            if (!videoStream.isUrl || !videoStream.deliveryMethod.isAllowedForPlayback(isLiveStream)) {
+                throw PlayableFormatNotFoundException(
+                    "Unsupported video stream for playback: delivery=${videoStream.deliveryMethod} itag=${videoStream.itag}"
+                )
+            }
+            videoStream.content
+        } ?: result.audioStream?.let { audioStream ->
+            if (!audioStream.isUrl || !audioStream.deliveryMethod.isAllowedForPlayback(isLiveStream)) {
                 throw PlayableFormatNotFoundException(
                     "Unsupported audio stream for playback: delivery=${audioStream.deliveryMethod} itag=${audioStream.itag}"
                 )
             }
             audioStream.content
-        }
+        } ?: result.liveManifestUrl?.takeIf { isLiveStream && it.isNotBlank() }
+            ?: throw PlayableFormatNotFoundException("No audio or muxed video stream available")
 
         val validatedUrl = validateYoutubeStreamingUrl(rawUrl)
         return validatedUrl.toUri()
+    }
+
+    private fun DeliveryMethod.isAllowedForPlayback(isLiveStream: Boolean): Boolean =
+        this == DeliveryMethod.PROGRESSIVE_HTTP ||
+            (isLiveStream && (this == DeliveryMethod.DASH || this == DeliveryMethod.HLS))
+
+    private fun NewPipeAudioResult.resolvedMimeType(): String? {
+        val delivery = videoStream?.deliveryMethod ?: audioStream?.deliveryMethod
+        return when {
+            delivery == DeliveryMethod.DASH -> MimeTypes.APPLICATION_MPD
+            delivery == DeliveryMethod.HLS -> MimeTypes.APPLICATION_M3U8
+            liveManifestUrl != null && liveManifestUrl == streamInfo.dashMpdUrl -> MimeTypes.APPLICATION_MPD
+            liveManifestUrl != null && liveManifestUrl == streamInfo.hlsUrl -> MimeTypes.APPLICATION_M3U8
+            else -> null
+        }
     }
 
     private val MediaItem.isLocalUri: Boolean

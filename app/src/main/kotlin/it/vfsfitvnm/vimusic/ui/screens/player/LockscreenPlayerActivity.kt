@@ -73,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,6 +98,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import coil3.compose.AsyncImage
@@ -107,6 +109,7 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.valentinilk.shimmer.LocalShimmerTheme
 import com.valentinilk.shimmer.defaultShimmerTheme
+import it.vfsfitvnm.vimusic.BuildConfig
 import it.vfsfitvnm.vimusic.Database
 import it.vfsfitvnm.vimusic.LocalPlayerServiceBinder
 import it.vfsfitvnm.vimusic.R
@@ -558,17 +561,60 @@ private fun LockscreenPlayerContent(
             mutableStateOf(player.currentTimeline.windows)
         }
 
+        val currentMediaId by rememberUpdatedState(mediaItem.mediaId)
+
+        var error by remember(player, mediaItem.mediaId) {
+            mutableStateOf<PlaybackException?>(
+                player.playerError?.takeIf {
+                    player.currentMediaItem?.mediaId == mediaItem.mediaId
+                }
+            )
+        }
+
         player.DisposableListener {
             object : Player.Listener {
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                override fun onMediaItemTransition(transitionMediaItem: MediaItem?, reason: Int) {
                     mediaItemIndex =
                         if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex
+                    error = player.playerError?.takeIf {
+                        player.currentMediaItem?.mediaId == transitionMediaItem?.mediaId
+                    }
                 }
 
                 override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                     windows = timeline.windows
                     mediaItemIndex =
                         if (player.mediaItemCount == 0) -1 else player.currentMediaItemIndex
+                    error = player.playerError?.takeIf {
+                        player.currentMediaItem?.mediaId == currentMediaId
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    error = if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                        null
+                    } else {
+                        player.playerError?.takeIf {
+                            player.currentMediaItem?.mediaId == currentMediaId
+                        }
+                    }
+                }
+
+                override fun onPlayerError(playbackException: PlaybackException) {
+                    error = playbackException
+                    val display = classifyPlaybackError(playbackException)
+                    if (BuildConfig.DEBUG) {
+                        Log.w(
+                            "PlaybackError",
+                            "mediaId=${player.currentMediaItem?.mediaId} category=${display.category} detail=${display.diagnosticDetail}",
+                            playbackException
+                        )
+                    } else {
+                        Log.w(
+                            "PlaybackError",
+                            "category=${display.category} error=${playbackException.cause?.javaClass?.simpleName ?: playbackException::class.java.simpleName}"
+                        )
+                    }
                 }
             }
         }
@@ -592,6 +638,7 @@ private fun LockscreenPlayerContent(
                 player.pause()
             } else {
                 if (player.playbackState == Player.STATE_IDLE) {
+                    error = null
                     player.prepare()
                 } else if (player.playbackState == Player.STATE_ENDED) {
                     player.seekToDefaultPosition()
@@ -620,6 +667,11 @@ private fun LockscreenPlayerContent(
             targetValueByState = { if (it) 16.dp else 32.dp }
         )
 
+        val isPlaybackError = error != null && player.currentMediaItem?.mediaId == mediaItem.mediaId
+        val errorDisplay = remember(error, isPlaybackError) {
+            if (isPlaybackError) classifyPlaybackError(error) else null
+        }
+
         val artworkBlock: @Composable (Modifier) -> Unit = { blockModifier ->
             BoxWithConstraints(
                 contentAlignment = Alignment.Center,
@@ -639,9 +691,9 @@ private fun LockscreenPlayerContent(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable { isShowingLyrics = !isShowingLyrics }
+                            .clickable(enabled = !isPlaybackError) { isShowingLyrics = !isShowingLyrics }
                             .let {
-                                if (isAtLeastAndroid12 && isShowingLyrics) {
+                                if (isAtLeastAndroid12 && (isShowingLyrics || isPlaybackError)) {
                                     it.blur(radius = 8.dp)
                                 } else {
                                     it
@@ -651,12 +703,23 @@ private fun LockscreenPlayerContent(
 
                     Lyrics(
                         mediaId = mediaItem.mediaId,
-                        isDisplayed = isShowingLyrics,
+                        isDisplayed = isShowingLyrics && !isPlaybackError,
                         onDismiss = { isShowingLyrics = false },
                         size = artworkSize,
                         mediaMetadataProvider = mediaItem::mediaMetadata,
                         durationProvider = player::getDuration,
                         ensureSongInserted = { Database.insert(mediaItem) }
+                    )
+
+                    PlaybackError(
+                        isDisplayed = isPlaybackError,
+                        categoryProvider = { errorDisplay?.category ?: "Playback Error" },
+                        messageProvider = { errorDisplay?.message ?: "An unknown playback error has occurred." },
+                        onDismiss = {
+                            error = null
+                            player.prepare()
+                            player.play()
+                        }
                     )
                 }
             }

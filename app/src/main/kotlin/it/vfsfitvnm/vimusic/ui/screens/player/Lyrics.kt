@@ -169,14 +169,44 @@ fun Lyrics(
             }
 
             val text = state.text
+            val parsedSentences = remember(text, state.isShowingSynchronizedLyrics) {
+                if (state.isShowingSynchronizedLyrics && !text.isNullOrEmpty()) {
+                    KuGou.Lyrics(text).sentences
+                } else {
+                    emptyList()
+                }
+            }
+            val hasValidSyncedSentences = remember(parsedSentences) {
+                parsedSentences.any { it.second.isNotBlank() }
+            }
+
+            AnimatedVisibility(
+                visible = state.isShowingSynchronizedLyrics &&
+                    !text.isNullOrEmpty() &&
+                    !hasValidSyncedSentences,
+                enter = slideInVertically { -it },
+                exit = slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+            ) {
+                BasicText(
+                    text = "No valid LRC timestamps found; showing plain lyrics",
+                    style = typography.xs.center.medium.color(PureBlackColorPalette.text),
+                    modifier = Modifier
+                        .background(Color.Black.copy(0.4f))
+                        .padding(all = 8.dp)
+                        .fillMaxWidth()
+                )
+            }
+
             if (text?.isNotEmpty() == true) {
-                if (state.isShowingSynchronizedLyrics) {
+                if (state.isShowingSynchronizedLyrics && hasValidSyncedSentences) {
                     val density = LocalDensity.current
                     val player = LocalPlayerServiceBinder.current?.player
 
                     if (player != null) {
-                        val synchronizedLyrics = remember(text, player) {
-                            SynchronizedLyrics(KuGou.Lyrics(text).sentences) {
+                        val synchronizedLyrics = remember(parsedSentences, player) {
+                            SynchronizedLyrics(parsedSentences) {
                                 player.currentPosition + 50
                             }
                         }
@@ -236,6 +266,18 @@ fun Lyrics(
                                 )
                             }
                         }
+                    } else {
+                        BasicText(
+                            text = parsedSentences
+                                .mapNotNull { it.second.takeIf(String::isNotBlank) }
+                                .joinToString("\n"),
+                            style = typography.xs.center.medium.color(PureBlackColorPalette.text),
+                            modifier = Modifier
+                                .verticalFadingEdge()
+                                .verticalScroll(rememberScrollState())
+                                .fillMaxWidth()
+                                .padding(vertical = size / 4, horizontal = 32.dp)
+                        )
                     }
                 } else {
                     BasicText(

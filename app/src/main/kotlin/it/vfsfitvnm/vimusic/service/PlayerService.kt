@@ -1452,7 +1452,23 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 radioJob = coroutineScope.launch(Dispatchers.Main) {
                     try {
                         if (justAdd) {
-                            player.addMediaItems(it.process().drop(1))
+                            val currentId = player.currentMediaItem?.mediaId?.takeIf { id -> id.isNotBlank() }
+                            val queuedIds = buildSet {
+                                currentId?.let(::add)
+                                player.currentTimeline.mediaItems.forEach { item ->
+                                    if (item.mediaId.isNotBlank()) add(item.mediaId)
+                                }
+                            }
+                            it.seedSeenIds(queuedIds)
+                            val items = it.process()
+                            val filtered = if (currentId != null && items.firstOrNull()?.mediaId == currentId) {
+                                items.drop(1)
+                            } else {
+                                items
+                            }
+                            if (filtered.isNotEmpty()) {
+                                player.addMediaItems(filtered)
+                            }
                         } else {
                             player.forcePlayFromBeginning(it.process())
                         }

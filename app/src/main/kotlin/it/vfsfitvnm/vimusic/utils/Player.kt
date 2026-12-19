@@ -31,7 +31,10 @@ fun Player.seamlessPlay(mediaItem: MediaItem) {
 }
 
 fun Player.shuffleQueue() {
-    val mediaItems = currentTimeline.mediaItems.toMutableList().apply { removeAt(currentMediaItemIndex) }
+    if (mediaItemCount <= 1 || currentMediaItemIndex !in 0 until mediaItemCount) return
+    val mediaItems = currentTimeline.mediaItems.toMutableList()
+    if (currentMediaItemIndex !in mediaItems.indices) return
+    mediaItems.removeAt(currentMediaItemIndex)
     if (currentMediaItemIndex > 0) removeMediaItems(0, currentMediaItemIndex)
     if (currentMediaItemIndex < mediaItemCount - 1) removeMediaItems(currentMediaItemIndex + 1, mediaItemCount)
     addMediaItems(mediaItems.shuffled())

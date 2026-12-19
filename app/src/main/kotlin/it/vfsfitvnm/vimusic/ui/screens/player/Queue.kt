@@ -232,7 +232,7 @@ fun Queue(
         }
 
         val reorderingState = rememberReorderingState(
-            lazyListState = rememberLazyListState(initialFirstVisibleItemIndex = mediaItemIndex),
+            lazyListState = rememberLazyListState(initialFirstVisibleItemIndex = mediaItemIndex.coerceAtLeast(0)),
             key = windows,
             onDragEnd = player::moveMediaItem,
             extraItemCount = 0

@@ -4,9 +4,14 @@ import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
+import org.schabi.newpipe.extractor.exceptions.PaidContentException
 import org.schabi.newpipe.extractor.exceptions.ParsingException
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.net.UnknownHostException
 import java.nio.channels.UnresolvedAddressException
 
@@ -71,6 +76,11 @@ internal fun isRecoverablePlaybackFailure(
 ): Boolean {
     if (error != null) {
         if (error.findCause<ContentNotAvailableException>() != null ||
+            error.findCause<ReCaptchaException>() != null ||
+            error.findCause<AgeRestrictedContentException>() != null ||
+            error.findCause<GeographicRestrictionException>() != null ||
+            error.findCause<PaidContentException>() != null ||
+            error.findCause<PrivateContentException>() != null ||
             error.findCause<VideoIdMismatchException>() != null ||
             error.findCause<LoginRequiredException>() != null
         ) {

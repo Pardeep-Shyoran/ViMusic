@@ -181,7 +181,11 @@ class LyricsState(
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, shareText)
         }
-        context.startActivity(Intent.createChooser(sendIntent, null))
+        try {
+            context.startActivity(Intent.createChooser(sendIntent, null))
+        } catch (_: ActivityNotFoundException) {
+            context.toast("Couldn't find an application to share lyrics")
+        }
     }
 
     private fun plainLyricsText(): String? {
@@ -191,6 +195,7 @@ class LyricsState(
                 .mapNotNull { it.second.takeIf(String::isNotBlank) }
                 .joinToString("\n")
                 .takeIf { it.isNotBlank() }
+                ?: currentText
         } else {
             currentText
         }
@@ -236,10 +241,8 @@ fun rememberLyricsState(
     val isShowingSynchronizedLyrics = isShowingSynchronizedLyricsState.value
 
     LaunchedEffect(mediaId) {
-        withContext(Dispatchers.IO) {
-            Database.lyrics(mediaId).distinctUntilChanged().collect { dbLyrics ->
-                lyricsState.value = dbLyrics
-            }
+        Database.lyrics(mediaId).distinctUntilChanged().collect { dbLyrics ->
+            lyricsState.value = dbLyrics
         }
     }
 
