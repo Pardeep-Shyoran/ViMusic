@@ -669,10 +669,11 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
         fun reopen(context: Context) {
             synchronized(this) {
                 if (::Instance.isInitialized) {
-                    runCatching {
+                    try {
                         if (Instance.isOpen) {
                             Instance.close()
                         }
+                    } catch (_: Throwable) {
                     }
                 }
                 Instance = buildDatabase(context)

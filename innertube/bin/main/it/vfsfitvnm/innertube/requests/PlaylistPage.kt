@@ -132,7 +132,7 @@ internal fun BrowseResponse.toPlaylistOrAlbumPage(): Innertube.PlaylistOrAlbumPa
 }
 
 private fun List<Runs.Run>.toBrowseInfos(): List<Innertube.Info<NavigationEndpoint.Endpoint.Browse>> =
-    map(Innertube::Info)
+    map(Innertube.Info.Companion::fromBrowse)
 
 private fun extractHeaderAuthorsAndYear(
     responsiveHeader: BrowseResponse.Header.MusicResponsiveHeaderRenderer?,

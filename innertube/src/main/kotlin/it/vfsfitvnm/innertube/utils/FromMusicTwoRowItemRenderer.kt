@@ -2,15 +2,32 @@ package it.vfsfitvnm.innertube.utils
 
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.MusicTwoRowItemRenderer
+import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.maxResolutionOrNull
+
+private fun resolveBrowseInfo(
+    renderer: MusicTwoRowItemRenderer,
+): Innertube.Info<NavigationEndpoint.Endpoint.Browse>? {
+    val firstRun = renderer.title?.runs?.firstOrNull()
+    val runInfo = firstRun?.let(Innertube.Info.Companion::fromBrowse)
+    if (!runInfo?.endpoint?.browseId.isNullOrBlank()) {
+        return runInfo
+    }
+
+    val topLevelBrowseEndpoint = renderer.navigationEndpoint?.browseEndpoint ?: return runInfo
+    if (topLevelBrowseEndpoint.browseId.isNullOrBlank()) {
+        return runInfo
+    }
+
+    return Innertube.Info(
+        name = firstRun?.text ?: renderer.title?.text,
+        endpoint = topLevelBrowseEndpoint,
+    )
+}
 
 fun Innertube.AlbumItem.Companion.from(renderer: MusicTwoRowItemRenderer): Innertube.AlbumItem? {
     return Innertube.AlbumItem(
-        info = renderer
-            .title
-            ?.runs
-            ?.firstOrNull()
-            ?.let(Innertube.Info.Companion::fromBrowse),
+        info = resolveBrowseInfo(renderer),
         authors = null,
         year = renderer
             .subtitle
@@ -20,16 +37,12 @@ fun Innertube.AlbumItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inner
         thumbnail = renderer
             .thumbnailRenderer
             ?.maxResolutionOrNull()
-    ).takeIf { it.info?.endpoint?.browseId != null }
+    ).takeIf { !it.info?.endpoint?.browseId.isNullOrBlank() }
 }
 
 fun Innertube.ArtistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Innertube.ArtistItem? {
     return Innertube.ArtistItem(
-        info = renderer
-            .title
-            ?.runs
-            ?.firstOrNull()
-            ?.let(Innertube.Info.Companion::fromBrowse),
+        info = resolveBrowseInfo(renderer),
         subscribersCountText = renderer
             .subtitle
             ?.runs
@@ -38,16 +51,12 @@ fun Innertube.ArtistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inne
         thumbnail = renderer
             .thumbnailRenderer
             ?.maxResolutionOrNull()
-    ).takeIf { it.info?.endpoint?.browseId != null }
+    ).takeIf { !it.info?.endpoint?.browseId.isNullOrBlank() }
 }
 
 fun Innertube.PlaylistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Innertube.PlaylistItem? {
     return Innertube.PlaylistItem(
-        info = renderer
-            .title
-            ?.runs
-            ?.firstOrNull()
-            ?.let(Innertube.Info.Companion::fromBrowse),
+        info = resolveBrowseInfo(renderer),
         channel = renderer
             .subtitle
             ?.runs
@@ -64,5 +73,5 @@ fun Innertube.PlaylistItem.Companion.from(renderer: MusicTwoRowItemRenderer): In
         thumbnail = renderer
             .thumbnailRenderer
             ?.maxResolutionOrNull()
-    ).takeIf { it.info?.endpoint?.browseId != null }
+    ).takeIf { !it.info?.endpoint?.browseId.isNullOrBlank() }
 }

@@ -15,11 +15,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "it.vfsfitvnm.vimusic"
+        applicationId = "com.pardeepshyoran.vimusic"
         minSdk = 24
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.5.8"
+        versionCode = 23
+        versionName = "0.5.9"
     }
 
     flavorDimensions += "transport"

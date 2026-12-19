@@ -72,6 +72,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import com.valentinilk.shimmer.LocalShimmerTheme
 import com.valentinilk.shimmer.defaultShimmerTheme
 import it.vfsfitvnm.compose.persist.PersistMap
@@ -619,6 +620,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         handleDeepLinkIntent(intent)
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun handleDeepLinkIntent(intent: Intent?) {
         val rawUri = intent?.data ?: return
 

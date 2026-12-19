@@ -293,29 +293,7 @@ fun ArtistOverview(
                             BasicText(
                                 text = if (attributionsIndex == -1) {
                                     description
-                                } else if (hasError) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 32.dp)
-                            .padding(endPaddingValues)
-                    ) {
-                        BasicText(
-                            text = "An error has occurred",
-                            style = typography.s.secondary.center,
-                            modifier = Modifier
-                                .padding(bottom = 12.dp)
-                        )
-
-                        if (onRetry != null) {
-                            SecondaryTextButton(
-                                text = "Retry",
-                                onClick = onRetry
-                            )
-                        }
-                    }
-                } else {
+                                } else {
                                     description.substring(0, attributionsIndex)
                                 },
                                 style = typography.xxs.secondary,

@@ -136,17 +136,22 @@ fun DatabaseSettings() {
                             } catch (error: Throwable) {
                                 if (databaseClosed) {
                                     if (overwritingDb && backupCreated && backupFile.exists()) {
-                                        runCatching {
+                                        try {
                                             deleteDatabaseSidecarFiles(dbPath)
                                             copyFileSync(backupFile, dbFile)
                                             deleteDatabaseSidecarFiles(dbPath)
                                             backupFile.delete()
+                                        } catch (_: Throwable) {
                                         }
                                     } else if (backupCreated) {
-                                        runCatching { backupFile.delete() }
+                                        try {
+                                            backupFile.delete()
+                                        } catch (_: Throwable) {
+                                        }
                                     }
-                                    runCatching {
+                                    try {
                                         DatabaseInitializer.reopen(appContext)
+                                    } catch (_: Throwable) {
                                     }
                                 }
                                 throw error

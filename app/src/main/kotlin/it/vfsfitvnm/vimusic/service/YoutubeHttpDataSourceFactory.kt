@@ -99,7 +99,11 @@ internal class YoutubeRedirectValidationInterceptor(
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
-        urlValidator(request.url.toString())
+        val initialTargetUrl = urlValidator(request.url.toString()).toHttpUrlOrNull()
+            ?: throw IOException("Malformed request URL")
+        if (initialTargetUrl != request.url) {
+            request = request.newBuilder().url(initialTargetUrl).build()
+        }
         var response = chain.proceed(request)
         var redirects = 0
         while (response.isRedirect) {

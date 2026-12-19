@@ -421,7 +421,7 @@ class PlaybackLogicTest {
             )
         )
 
-        val spec = DataSpec.Builder().setUri("https://rr1.googlevideo.com/videoplayback").build()
+        val spec = allocateDummyDataSpec()
         assertTrue(
             isRecoverablePlaybackFailure(
                 error = HttpDataSource.InvalidResponseCodeException(403, null, null, emptyMap(), spec, ByteArray(0)),
@@ -783,6 +783,13 @@ class PlaybackLogicTest {
                 throw error.targetException ?: error
             }
         }
+
+    private fun allocateDummyDataSpec(): DataSpec {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(unsafe, DataSpec::class.java) as DataSpec
+    }
 
     private fun assertThrowsIOException(block: () -> Unit) {
         try {

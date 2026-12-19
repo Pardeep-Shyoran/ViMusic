@@ -18,13 +18,13 @@ fun Innertube.SongItem.Companion.from(renderer: PlaylistPanelVideoRenderer): Inn
             .longBylineText
             ?.splitBySeparator()
             ?.getOrNull(0)
-            ?.map(Innertube::Info),
+            ?.map(Innertube.Info.Companion::fromBrowse),
         album = renderer
             .longBylineText
             ?.splitBySeparator()
             ?.getOrNull(1)
             ?.getOrNull(0)
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         thumbnail = renderer
             .thumbnail
             ?.thumbnails

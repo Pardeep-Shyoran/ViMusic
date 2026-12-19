@@ -1,11 +1,18 @@
+import com.sun.net.httpserver.HttpServer
 import it.vfsfitvnm.kugou.KuGou
 import it.vfsfitvnm.kugou.models.DownloadLyricsResponse
 import it.vfsfitvnm.kugou.models.SearchLyricsResponse
 import it.vfsfitvnm.kugou.models.SearchSongResponse
+import java.io.IOException
+import java.net.InetSocketAddress
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -115,5 +122,157 @@ class Test {
         assertEquals(1250L, delayWithExponentialBackoff)
         assertTrue(KuGou.computeRetryDelayMs(attempt = 1, retryAfterMs = 10_000L) { 250L } <= 10_000L)
         assertNotNull(KuGou.keyword("Artist & Guest", "Track (feat. Someone)"))
+    }
+
+    @Test
+    fun `KuGou redirect allowlist accepts kugou HTTPS hosts and rejects untrusted targets`() {
+        assertTrue(KuGou.isAllowedRedirectUrl("https://krcs.kugou.com/search".toHttpUrl()))
+        assertTrue(KuGou.isAllowedRedirectUrl("https://mobileservice.kugou.com/api/v3/search/song".toHttpUrl()))
+        assertTrue(KuGou.isAllowedRedirectUrl("https://kugou.com/".toHttpUrl()))
+
+        assertFalse(KuGou.isAllowedRedirectUrl("http://krcs.kugou.com/search".toHttpUrl()))
+        assertFalse(KuGou.isAllowedRedirectUrl("https://notkugou.com/search".toHttpUrl()))
+        assertFalse(KuGou.isAllowedRedirectUrl("https://kugou.com.evil.com/search".toHttpUrl()))
+        assertFalse(KuGou.isAllowedRedirectUrl("https://evil.example/leak".toHttpUrl()))
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/evil") { exchange ->
+            exchange.responseHeaders.add("Location", "https://evil.example/leak")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/downgrade") { exchange ->
+            exchange.responseHeaders.add("Location", "http://krcs.kugou.com/search")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            for (path in listOf("/evil", "/downgrade")) {
+                val request = Request.Builder().url("http://127.0.0.1:$port$path").get().build()
+                val thrown = runCatching { KuGou.okHttpClient.newCall(request).execute().close() }.exceptionOrNull()
+                assertTrue("Expected IOException for $path, got $thrown", thrown is IOException)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `KuGou lyrics deduplicates hash lookups across tolerances and falls back to keyword on blank normalized lyrics`() = runBlocking {
+        val hashLookupCounts = mutableMapOf<String, Int>()
+        var keywordCalls = 0
+
+        val result = KuGou.lyrics(
+            artist = "Artist",
+            title = "Song",
+            duration = 200L,
+            searchSongFn = {
+                listOf(
+                    SearchSongResponse.Data.Info(duration = 200L, hash = "HASH_A"),
+                    SearchSongResponse.Data.Info(duration = 202L, hash = "HASH_B"),
+                    SearchSongResponse.Data.Info(duration = 203L, hash = "HASH_A"),
+                )
+            },
+            searchLyricsByHashFn = { hash ->
+                hashLookupCounts[hash] = (hashLookupCounts[hash] ?: 0) + 1
+                when (hash) {
+                    "HASH_A" -> listOf(SearchLyricsResponse.Candidate(id = 1L, accessKey = "keyA"))
+                    else -> emptyList()
+                }
+            },
+            searchLyricsByKeywordFn = {
+                keywordCalls++
+                listOf(SearchLyricsResponse.Candidate(id = 2L, accessKey = "keyKeyword"))
+            },
+            downloadLyricsFn = { id, _ ->
+                when (id) {
+                    1L -> KuGou.Lyrics("[ti:Song]\n[ar:Artist]\n[00:01.00]Written by: Author")
+                    2L -> KuGou.Lyrics("[ti:Song]\n[00:10.00]Actual lyric line")
+                    else -> null
+                }
+            },
+        )
+
+        assertEquals(1, hashLookupCounts["HASH_A"])
+        assertEquals(1, hashLookupCounts["HASH_B"])
+        assertEquals(1, keywordCalls)
+        assertEquals("[00:10.00]Actual lyric line", result?.getOrNull()?.value)
+    }
+
+    @Test
+    fun `KuGou lyrics checks up to 3 candidates per hash and keyword when earlier candidates fail or are blank`() = runBlocking {
+        val attemptedIds = mutableListOf<Long>()
+
+        val resultFromHash = KuGou.lyrics(
+            artist = "Artist",
+            title = "Song",
+            duration = 200L,
+            searchSongFn = { listOf(SearchSongResponse.Data.Info(duration = 200L, hash = "HASH_1")) },
+            searchLyricsByHashFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 10L, accessKey = "k10"),
+                    SearchLyricsResponse.Candidate(id = 11L, accessKey = "k11"),
+                    SearchLyricsResponse.Candidate(id = 12L, accessKey = "k12"),
+                    SearchLyricsResponse.Candidate(id = 13L, accessKey = "k13"),
+                )
+            },
+            searchLyricsByKeywordFn = { emptyList() },
+            downloadLyricsFn = { id, _ ->
+                attemptedIds.add(id)
+                when (id) {
+                    10L -> throw IOException("transient candidate 0 error")
+                    11L -> KuGou.Lyrics("[ti:Song]\n[00:01.00]Written by: Credit Only")
+                    12L -> KuGou.Lyrics("[00:12.00]Third candidate wins")
+                    else -> KuGou.Lyrics("[00:15.00]Fourth should not be tried")
+                }
+            },
+        )
+        assertEquals(listOf(10L, 11L, 12L), attemptedIds)
+        assertEquals("[00:12.00]Third candidate wins", resultFromHash?.getOrNull()?.value)
+
+        // When hash has 4 bad candidates, only 3 are tried before falling back to keyword (up to 3 there too)
+        val fallbackAttemptedIds = mutableListOf<Long>()
+        val resultFromKeyword = KuGou.lyrics(
+            artist = "Artist",
+            title = "Song",
+            duration = 200L,
+            searchSongFn = { listOf(SearchSongResponse.Data.Info(duration = 200L, hash = "HASH_2")) },
+            searchLyricsByHashFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 1L, accessKey = "k1"),
+                    SearchLyricsResponse.Candidate(id = 2L, accessKey = "k2"),
+                    SearchLyricsResponse.Candidate(id = 3L, accessKey = "k3"),
+                    SearchLyricsResponse.Candidate(id = 4L, accessKey = "k4"),
+                )
+            },
+            searchLyricsByKeywordFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 20L, accessKey = "k20"),
+                    SearchLyricsResponse.Candidate(id = 21L, accessKey = "k21"),
+                )
+            },
+            downloadLyricsFn = { id, _ ->
+                fallbackAttemptedIds.add(id)
+                when (id) {
+                    21L -> KuGou.Lyrics("[00:20.00]Keyword second candidate")
+                    else -> null
+                }
+            },
+        )
+        assertEquals(listOf(1L, 2L, 3L, 20L, 21L), fallbackAttemptedIds)
+        assertEquals("[00:20.00]Keyword second candidate", resultFromKeyword?.getOrNull()?.value)
+    }
+
+    @Test
+    fun `KuGou keyword strips feat and ft case-insensitively`() {
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (feat. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (Feat. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (FEAT. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (ft. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (FT. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (Ft Guest)"))
+        assertEquals("Artist、A、B - Track (Live)", KuGou.keyword("Artist", "Track (Feat. A & B) (Live)"))
     }
 }

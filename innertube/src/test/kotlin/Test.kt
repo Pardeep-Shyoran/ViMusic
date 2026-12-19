@@ -1463,6 +1463,111 @@ class Test {
         )
     }
 
+    @Test
+    fun `relatedPage falls back to top-level navigationEndpoint and matches headers case-insensitively`() {
+        val relatedBrowseJson = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": " recommended playlists " }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "VLPL_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Mix" }]
+                              },
+                              "subtitle": {
+                                "runs": [
+                                  { "text": "Playlist" },
+                                  { "text": " • " },
+                                  { "text": "YouTube Music" },
+                                  { "text": " • " },
+                                  { "text": "10 songs" }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Artist Name" }] },
+                            "strapline": { "runs": [{ "text": "More from" }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "MPREb_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Album" }]
+                              },
+                              "subtitle": {
+                                "runs": [
+                                  { "text": "Album" },
+                                  { "text": " • " },
+                                  { "text": "2025" }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "similar artists" }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "UC_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Artist" }]
+                              },
+                              "subtitle": {
+                                "runs": [{ "text": "1M subscribers" }]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val relatedPage = json.decodeFromString<BrowseResponse>(relatedBrowseJson).toRelatedPage()
+        assertEquals(listOf("VLPL_TOP"), relatedPage.playlists?.map { it.key })
+        assertEquals(listOf("Top-Level Mix"), relatedPage.playlists?.map { it.info?.name })
+        assertEquals(listOf("MPREb_TOP"), relatedPage.albums?.map { it.key })
+        assertEquals(listOf("Top-Level Album"), relatedPage.albums?.map { it.info?.name })
+        assertEquals(listOf("UC_TOP"), relatedPage.artists?.map { it.key })
+        assertEquals(listOf("Top-Level Artist"), relatedPage.artists?.map { it.info?.name })
+    }
+
     @Ignore("Live network smoke test - run manually with internet access")
     @Test
     fun `live stream resolution succeeds`() = runBlocking {

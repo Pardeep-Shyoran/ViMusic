@@ -22,15 +22,15 @@ fun Innertube.SongItem.Companion.from(content: MusicShelfRenderer.Content): Inne
                 ?.browseEndpoint
                 ?.type == "MUSIC_PAGE_TYPE_ALBUM"
         }
-        ?.let(Innertube::Info)
+        ?.let(Innertube.Info.Companion::fromBrowse)
 
     return Innertube.SongItem(
         info = mainRuns
             .firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromWatch),
         authors = otherRuns
             .getOrNull(otherRuns.lastIndex - if (album == null) 1 else 2)
-            ?.map(Innertube::Info),
+            ?.map(Innertube.Info.Companion::fromBrowse),
         album = album,
         durationText = otherRuns
             .lastOrNull()
@@ -46,10 +46,10 @@ fun Innertube.VideoItem.Companion.from(content: MusicShelfRenderer.Content): Inn
     return Innertube.VideoItem(
         info = mainRuns
             .firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromWatch),
         authors = otherRuns
             .getOrNull(otherRuns.lastIndex - 2)
-            ?.map(Innertube::Info),
+            ?.map(Innertube.Info.Companion::fromBrowse),
         viewsText = otherRuns
             .getOrNull(otherRuns.lastIndex - 1)
             ?.firstOrNull()
@@ -78,7 +78,7 @@ fun Innertube.AlbumItem.Companion.from(content: MusicShelfRenderer.Content): Inn
         ),
         authors = otherRuns
             .getOrNull(otherRuns.lastIndex - 1)
-            ?.map(Innertube::Info),
+            ?.map(Innertube.Info.Companion::fromBrowse),
         year = otherRuns
             .getOrNull(otherRuns.lastIndex)
             ?.firstOrNull()
@@ -126,7 +126,7 @@ fun Innertube.PlaylistItem.Companion.from(content: MusicShelfRenderer.Content): 
         channel = otherRuns
             .firstOrNull()
             ?.firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         songCount = otherRuns
             .lastOrNull()
             ?.firstOrNull()

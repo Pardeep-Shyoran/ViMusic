@@ -3,14 +3,20 @@ import it.vfsfitvnm.innertube.extractor.YoutubeJavaScriptChallenge
 import it.vfsfitvnm.innertube.models.BrowseResponse
 import it.vfsfitvnm.innertube.models.Context
 import it.vfsfitvnm.innertube.models.ContinuationResponse
+import it.vfsfitvnm.innertube.models.MusicResponsiveListItemRenderer
 import it.vfsfitvnm.innertube.models.MusicShelfRenderer
+import it.vfsfitvnm.innertube.models.MusicTwoRowItemRenderer
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
 import it.vfsfitvnm.innertube.models.NextResponse
 import it.vfsfitvnm.innertube.models.PlayerResponse
+import it.vfsfitvnm.innertube.models.PlaylistPanelVideoRenderer
 import it.vfsfitvnm.innertube.models.Runs
+import it.vfsfitvnm.innertube.models.SearchResponse
 import it.vfsfitvnm.innertube.models.Thumbnail
+import it.vfsfitvnm.innertube.models.bodies.BrowseBody
 import it.vfsfitvnm.innertube.models.bodies.PlayerBody
 import it.vfsfitvnm.innertube.models.maxResolutionOrNull
+import it.vfsfitvnm.innertube.requests.albumPage
 import it.vfsfitvnm.innertube.requests.buildPlayerHeaders
 import it.vfsfitvnm.innertube.requests.buildPlayerQueryParams
 import it.vfsfitvnm.innertube.requests.extractAutomixEndpoint
@@ -19,19 +25,29 @@ import it.vfsfitvnm.innertube.requests.findTabBrowseId
 import it.vfsfitvnm.innertube.requests.player
 import it.vfsfitvnm.innertube.requests.playlistBrowseFieldMask
 import it.vfsfitvnm.innertube.requests.playlistContinuationFieldMask
+import it.vfsfitvnm.innertube.requests.resolveFallbackPlayerConfig
+import it.vfsfitvnm.innertube.requests.searchContinuationFieldMask
+import it.vfsfitvnm.innertube.requests.searchPageFieldMask
 import it.vfsfitvnm.innertube.requests.toArtistPage
+import it.vfsfitvnm.innertube.requests.toItemsPage
 import it.vfsfitvnm.innertube.requests.toLyricsText
 import it.vfsfitvnm.innertube.requests.toPlaylistOrAlbumPage
 import it.vfsfitvnm.innertube.requests.toPlaylistSongsPage
 import it.vfsfitvnm.innertube.requests.toRelatedPage
+import it.vfsfitvnm.innertube.requests.toSearchItemsPage
 import it.vfsfitvnm.innertube.requests.withClientAudioMetadata
 import it.vfsfitvnm.innertube.utils.alignedArtistNamesAndIds
 import it.vfsfitvnm.innertube.utils.from
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -962,6 +978,594 @@ class Test {
         val (names, ids) = authors.alignedArtistNamesAndIds()!!
         assertEquals(listOf("Artist A", "Artist B"), names)
         assertEquals(listOf("UC_A", "UC_B"), ids)
+    }
+
+    @Test
+    fun `Rhino aborts infinite loop via instruction budget and findMatchingBrace handles regex literals`() {
+        val infiniteLoopScript = """
+            var __decodeSig = function(a) {
+                try {
+                    while (true) {}
+                } catch (e) {
+                    return "escaped";
+                }
+                return a;
+            };
+        """.trimIndent()
+        val startMs = System.currentTimeMillis()
+        assertNull(YoutubeJavaScriptChallenge.evaluateSignatureWithRhino(infiniteLoopScript, "test"))
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("Expected Rhino timeout under 2500ms, took ${elapsedMs}ms", elapsedMs < 2_500L)
+
+        val jsWithRegexes = """
+            function fn(a){var r=/{}/;var q=/'/;var c=[/}/];var x=10/2;return /{[']}/.test(a)?a.slice(1):a}
+        """.trimIndent()
+        val openBrace = jsWithRegexes.indexOf('{')
+        val closeBrace = YoutubeJavaScriptChallenge.findMatchingBrace(jsWithRegexes, openBrace)
+        assertEquals(jsWithRegexes.lastIndexOf('}'), closeBrace)
+
+        val playerJsWithRegex = """
+            var Xy={
+                aa:function(a){var r=/{[']}/;return r.test(a.join(""))?a.reverse():a.reverse()}
+            };
+            var decipher=function(a){a=a.split("");var z=/{}/;Xy.aa(a);return a.join("")};
+            c&&(c=decipher(decodeURIComponent(c)),a.set(b,encodeURIComponent(c)));
+        """.trimIndent()
+        assertEquals("CBA", YoutubeJavaScriptChallenge.decodeSignature(playerJsWithRegex, "ABC"))
+    }
+
+    @Test
+    fun `Innertube redirect allowlist accepts YouTube-Google HTTPS hosts and rejects untrusted targets`() {
+        assertTrue(Innertube.isAllowedRedirectUrl("https://music.youtube.com/browse".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://www.youtube.com/watch?v=1".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://rr1---sn.googlevideo.com/videoplayback".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://www.gstatic.com/player.js".toHttpUrl()))
+        assertTrue(Innertube.isAllowedRedirectUrl("https://youtubei.googleapis.com/youtubei/v1/player".toHttpUrl()))
+
+        assertFalse(Innertube.isAllowedRedirectUrl("http://music.youtube.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://notyoutube.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://youtube.com.evil.com/browse".toHttpUrl()))
+        assertFalse(Innertube.isAllowedRedirectUrl("https://evil.example/steal".toHttpUrl()))
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/evil") { exchange ->
+            exchange.responseHeaders.add("Location", "https://evil.example/steal")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/downgrade") { exchange ->
+            exchange.responseHeaders.add("Location", "http://music.youtube.com/insecure")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            for (path in listOf("/evil", "/downgrade")) {
+                val request = Request.Builder().url("http://127.0.0.1:$port$path").get().build()
+                val thrown = runCatching { Innertube.okHttpClient.newCall(request).execute().close() }.exceptionOrNull()
+                assertTrue("Expected IOException for $path, got $thrown", thrown is IOException)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `fallback playerConfig preserves source client loudness offset consistently`() {
+        val vrConfig = PlayerResponse(
+            playerConfig = PlayerResponse.PlayerConfig(
+                audioConfig = PlayerResponse.PlayerConfig.AudioConfig(loudnessDb = -5.0)
+            )
+        ).withClientAudioMetadata(false).playerConfig
+
+        val musicFallbackResponse = PlayerResponse(
+            playerConfig = null,
+            resolvedClientName = "ANDROID_MUSIC",
+        ).copy(
+            playerConfig = resolveFallbackPlayerConfig(null, vrConfig)
+        )
+        assertEquals(-5.0f, musicFallbackResponse.playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(-5.0f, musicFallbackResponse.normalizedLoudnessDb!!, 0.001f)
+
+        val musicConfig = PlayerResponse(
+            playerConfig = PlayerResponse.PlayerConfig(
+                audioConfig = PlayerResponse.PlayerConfig.AudioConfig(loudnessDb = -5.0)
+            )
+        ).withClientAudioMetadata(true).playerConfig
+
+        val vrFallbackResponse = PlayerResponse(
+            playerConfig = null,
+            resolvedClientName = "ANDROID_VR",
+        ).copy(
+            playerConfig = resolveFallbackPlayerConfig(null, musicConfig)
+        )
+        assertEquals(2.0f, vrFallbackResponse.playerConfig?.audioConfig?.normalizedLoudnessDb!!, 0.001f)
+        assertEquals(2.0f, vrFallbackResponse.normalizedLoudnessDb!!, 0.001f)
+    }
+
+    @Test
+    fun `Innertube Info from checks endpoint types safely without ClassCastException`() {
+        val watchRun = Runs.Run(
+            text = "Watch Only",
+            navigationEndpoint = NavigationEndpoint(
+                watchEndpoint = NavigationEndpoint.Endpoint.Watch(videoId = "vid_123")
+            )
+        )
+        val browseRun = Runs.Run(
+            text = "Browse Only",
+            navigationEndpoint = NavigationEndpoint(
+                browseEndpoint = NavigationEndpoint.Endpoint.Browse(browseId = "UC_123")
+            )
+        )
+
+        val mismatchedBrowse: Innertube.Info<NavigationEndpoint.Endpoint.Browse> = Innertube.Info.fromBrowse(watchRun)
+        assertEquals("Watch Only", mismatchedBrowse.name)
+        assertNull(mismatchedBrowse.endpoint)
+        assertNull(mismatchedBrowse.endpoint?.browseId)
+
+        val mismatchedWatch: Innertube.Info<NavigationEndpoint.Endpoint.Watch> = Innertube.Info.fromWatch(browseRun)
+        assertEquals("Browse Only", mismatchedWatch.name)
+        assertNull(mismatchedWatch.endpoint)
+        assertNull(mismatchedWatch.endpoint?.videoId)
+
+        // End-to-end renderer parsing when YouTube returns a watchEndpoint inside an artist/author column
+        val rendererWithMismatchedAuthor = MusicResponsiveListItemRenderer(
+            flexColumns = listOf(
+                MusicResponsiveListItemRenderer.FlexColumn(
+                    MusicResponsiveListItemRenderer.FlexColumn.MusicResponsiveListItemFlexColumnRenderer(
+                        Runs(listOf(watchRun))
+                    )
+                ),
+                MusicResponsiveListItemRenderer.FlexColumn(
+                    MusicResponsiveListItemRenderer.FlexColumn.MusicResponsiveListItemFlexColumnRenderer(
+                        Runs(listOf(watchRun, browseRun))
+                    )
+                ),
+            )
+        )
+        val song = Innertube.SongItem.from(rendererWithMismatchedAuthor)
+        assertNotNull(song)
+        assertEquals("vid_123", song?.info?.endpoint?.videoId)
+        assertNull(song?.authors?.getOrNull(0)?.endpoint?.browseId)
+        assertEquals(listOf("Browse Only") to listOf("UC_123"), song?.authors.alignedArtistNamesAndIds())
+
+        val twoRowWithWatchInTitle = MusicTwoRowItemRenderer(
+            title = Runs(listOf(watchRun)),
+            subtitle = null,
+            thumbnailRenderer = null,
+            navigationEndpoint = null,
+        )
+        assertNull(Innertube.AlbumItem.from(twoRowWithWatchInTitle))
+
+        val panelWithWatchInAuthor = PlaylistPanelVideoRenderer(
+            title = Runs(listOf(Runs.Run("Panel Song", null))),
+            longBylineText = Runs(listOf(watchRun)),
+            shortBylineText = null,
+            lengthText = null,
+            thumbnail = null,
+            navigationEndpoint = NavigationEndpoint(watchEndpoint = NavigationEndpoint.Endpoint.Watch(videoId = "panel_vid")),
+        )
+        val panelSong = Innertube.SongItem.from(panelWithWatchInAuthor)
+        assertNotNull(panelSong)
+        assertNull(panelSong?.authors?.firstOrNull()?.endpoint?.browseId)
+    }
+
+    @Test
+    fun `innertube DTOs deserialize safely when optional or defaulted fields are missing`() {
+        val listItem = json.decodeFromString<MusicResponsiveListItemRenderer>("""{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{}}]}""")
+        assertEquals(1, listItem.flexColumns.size)
+        assertNull(listItem.flexColumns.first().musicResponsiveListItemFlexColumnRenderer?.text)
+        assertTrue(json.decodeFromString<MusicResponsiveListItemRenderer>("{}").flexColumns.isEmpty())
+
+        val browseNoMusicConfig = json.decodeFromString<NavigationEndpoint>(
+            """{"browseEndpoint":{"browseId":"UC_1","browseEndpointContextSupportedConfigs":{}}}"""
+        )
+        assertEquals("UC_1", browseNoMusicConfig.browseEndpoint?.browseId)
+        assertNull(browseNoMusicConfig.browseEndpoint?.type)
+
+        val browseNoPageType = json.decodeFromString<NavigationEndpoint>(
+            """{"browseEndpoint":{"browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{}}}}"""
+        )
+        assertEquals("", browseNoPageType.browseEndpoint?.type)
+
+        val searchNoQuery = json.decodeFromString<NavigationEndpoint>("""{"searchEndpoint":{}}""")
+        assertEquals("", searchNoQuery.searchEndpoint?.query)
+
+        val formatEmpty = json.decodeFromString<PlayerResponse.StreamingData.AdaptiveFormat>("{}")
+        assertEquals(0, formatEmpty.itag)
+        assertEquals("", formatEmpty.mimeType)
+
+        val emptyThumb = json.decodeFromString<Thumbnail>("{}")
+        assertEquals("", emptyThumb.url)
+        assertNull(emptyThumb.width)
+        assertNull(emptyThumb.height)
+    }
+
+    @Test
+    fun `Thumbnail size preserves query parameters with equals and upgrades http or protocol-relative URLs`() {
+        val lh3WithQuery = Thumbnail(
+            url = "https://lh3.googleusercontent.com/abc123=w60-h60-l90-rj?foo=bar&token=a=b",
+            width = 60,
+            height = 60,
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w512-h512-l90-rj?foo=bar&token=a=b",
+            lh3WithQuery.size(512)
+        )
+
+        val lh3QueryOnly = Thumbnail(
+            url = "https://lh3.googleusercontent.com/abc123?sqp=123&rs=456",
+            width = 60,
+            height = 60,
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w512-h512-l90-rj?sqp=123&rs=456",
+            lh3QueryOnly.size(512)
+        )
+
+        val httpLh3 = Thumbnail(
+            url = "http://lh3.googleusercontent.com/abc123=w60-h60",
+            width = 60,
+            height = 60,
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w256-h256-l90-rj",
+            httpLh3.size(256)
+        )
+
+        val protoRelativeGgpht = Thumbnail(
+            url = "//yt3.ggpht.com/channel=s60-c-k?sz=60",
+            width = 60,
+            height = 60,
+        )
+        assertEquals(
+            "https://yt3.ggpht.com/channel=s512?sz=60",
+            protoRelativeGgpht.size(512)
+        )
+
+        val httpYtimg = Thumbnail(
+            url = "http://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg?sqp=123",
+            width = 120,
+            height = 90,
+        )
+        assertFalse(httpYtimg.isResizable)
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", httpYtimg.size(512))
+
+        val protoYtimg = Thumbnail(
+            url = "//i9.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+            width = 320,
+            height = 180,
+        )
+        assertFalse(protoYtimg.isResizable)
+        assertEquals("https://i9.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", protoYtimg.size(512))
+
+        assertEquals("https://example.com/cover.jpg", Thumbnail("http://example.com/cover.jpg").size(512))
+        assertEquals("https://example.com/cover.jpg", Thumbnail("//example.com/cover.jpg").size(512))
+    }
+
+    @Test
+    fun `SearchPage and ItemsPage match non-edge musicShelfRenderer and extract continuationItemRenderer`() {
+        assertTrue(searchPageFieldMask.contains("continuationItemRenderer"))
+        assertTrue(searchContinuationFieldMask.contains("continuationItemRenderer"))
+
+        val searchJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    ${songItemJson("s1", "Search Song", "Search Artist")},
+                                    {
+                                      "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                          "continuationCommand": { "token": "SEARCH_CONT_1" }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicCarouselShelfRenderer": {
+                                  "contents": []
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val searchItems = json.decodeFromString<SearchResponse>(searchJson).toItemsPage(Innertube.SongItem::from)
+        assertEquals(1, searchItems?.items?.size)
+        assertEquals("Search Song", searchItems?.items?.firstOrNull()?.info?.name)
+        assertEquals("SEARCH_CONT_1", searchItems?.continuation)
+
+        val searchContJson = """
+            {
+              "continuationContents": {
+                "musicShelfContinuation": {
+                  "contents": [
+                    ${songItemJson("s2", "Search Song 2", "Search Artist")},
+                    {
+                      "continuationItemRenderer": {
+                        "continuationEndpoint": {
+                          "continuationCommand": { "token": "SEARCH_CONT_2" }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val searchContItems = json.decodeFromString<ContinuationResponse>(searchContJson).toSearchItemsPage(Innertube.SongItem::from)
+        assertEquals(1, searchContItems?.items?.size)
+        assertEquals("Search Song 2", searchContItems?.items?.firstOrNull()?.info?.name)
+        assertEquals("SEARCH_CONT_2", searchContItems?.continuation)
+
+        val browseItemsJson = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicDescriptionShelfRenderer": {
+                                  "description": { "runs": [{ "text": "Header banner" }] }
+                                }
+                              },
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    ${songItemJson("i1", "Browse Item", "Browse Artist")},
+                                    {
+                                      "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                          "continuationCommand": { "token": "ITEMS_CONT_1" }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val browseItems = json.decodeFromString<BrowseResponse>(browseItemsJson).toItemsPage(
+            fromMusicResponsiveListItemRenderer = Innertube.SongItem::from
+        )
+        assertEquals(1, browseItems?.items?.size)
+        assertEquals("Browse Item", browseItems?.items?.firstOrNull()?.info?.name)
+        assertEquals("ITEMS_CONT_1", browseItems?.continuation)
+    }
+
+    @Test
+    fun `albumPage propagates VL playlist failure when initialAlbum has no songs and falls back if initialAlbum has songs`() = runBlocking {
+        val sampleSong = Innertube.SongItem(
+            info = Innertube.Info("Track 1", NavigationEndpoint.Endpoint.Watch(videoId = "v1")),
+            authors = null,
+            album = null,
+            durationText = "3:00",
+            thumbnail = null,
+        )
+
+        val initialNoSongs = Innertube.PlaylistOrAlbumPage(
+            title = "Album Title",
+            authors = null,
+            year = "2024",
+            thumbnail = null,
+            url = "https://music.youtube.com/playlist?list=OLAK5uy_fail",
+            songsPage = null,
+            otherVersions = null,
+        )
+
+        val failureWhenNoSongs = albumPage(BrowseBody(browseId = "MPREb_1")) { body ->
+            when (body.browseId) {
+                "MPREb_1" -> Result.success(initialNoSongs)
+                else -> Result.failure(IOException("VL fetch failed"))
+            }
+        }
+        assertNotNull(failureWhenNoSongs)
+        assertTrue(failureWhenNoSongs!!.isFailure)
+
+        val initialWithSongs = initialNoSongs.copy(
+            songsPage = Innertube.ItemsPage(items = listOf(sampleSong), continuation = null)
+        )
+        val fallbackWhenInitialHasSongs = albumPage(BrowseBody(browseId = "MPREb_2")) { body ->
+            when (body.browseId) {
+                "MPREb_2" -> Result.success(initialWithSongs)
+                else -> Result.failure(IOException("VL fetch failed"))
+            }
+        }
+        assertNotNull(fallbackWhenInitialHasSongs)
+        assertTrue(fallbackWhenInitialHasSongs!!.isSuccess)
+        assertEquals(1, fallbackWhenInitialHasSongs.getOrNull()?.songsPage?.items?.size)
+    }
+
+    @Test
+    fun `player retries same client once with refreshed visitorData on LOGIN_REQUIRED`() = runBlocking {
+        val calls = mutableListOf<Pair<String, String?>>()
+        var invalidatedYoutube = 0
+        var youtubeVisitorToken = "OLD_YT_VD"
+
+        val result = Innertube.player(
+            body = PlayerBody(videoId = "vid_login"),
+            getVisitorDataFn = { isWebRemix, forceRefresh ->
+                if (isWebRemix) "WEB_VD" else {
+                    if (forceRefresh) youtubeVisitorToken = "FRESH_YT_VD"
+                    youtubeVisitorToken
+                }
+            },
+            invalidateVisitorDataFn = { isWebRemix ->
+                if (!isWebRemix) invalidatedYoutube++
+            },
+            postPlayerFn = { _, reqBody, ctx, _, _, _ ->
+                calls.add(ctx.client.clientName to ctx.client.visitorData)
+                if (ctx.client.clientName == Context.DefaultAndroidVR.client.clientName &&
+                    ctx.client.visitorData == "OLD_YT_VD"
+                ) {
+                    PlayerResponse(
+                        playabilityStatus = PlayerResponse.PlayabilityStatus(status = "LOGIN_REQUIRED"),
+                        videoDetails = PlayerResponse.VideoDetails(videoId = reqBody.videoId),
+                    )
+                } else {
+                    PlayerResponse(
+                        playabilityStatus = PlayerResponse.PlayabilityStatus(status = "OK"),
+                        streamingData = PlayerResponse.StreamingData(
+                            adaptiveFormats = listOf(
+                                PlayerResponse.StreamingData.AdaptiveFormat(
+                                    itag = 251,
+                                    mimeType = "audio/webm; codecs=\"opus\"",
+                                    url = "https://example.com/audio.webm",
+                                )
+                            )
+                        ),
+                        videoDetails = PlayerResponse.VideoDetails(videoId = reqBody.videoId),
+                    )
+                }
+            },
+        )
+
+        val response = result!!.getOrThrow()
+        assertEquals("OK", response.playabilityStatus?.status)
+        assertEquals(Context.DefaultAndroidVR.client.clientName, response.resolvedClientName)
+        assertEquals(1, invalidatedYoutube)
+        assertEquals(
+            listOf(
+                Context.DefaultAndroidVR.client.clientName to "OLD_YT_VD",
+                Context.DefaultAndroidVR.client.clientName to "FRESH_YT_VD",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun `relatedPage falls back to top-level navigationEndpoint and matches headers case-insensitively`() {
+        val relatedBrowseJson = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": " recommended playlists " }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "VLPL_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Mix" }]
+                              },
+                              "subtitle": {
+                                "runs": [
+                                  { "text": "Playlist" },
+                                  { "text": " • " },
+                                  { "text": "YouTube Music" },
+                                  { "text": " • " },
+                                  { "text": "10 songs" }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Artist Name" }] },
+                            "strapline": { "runs": [{ "text": "More from" }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "MPREb_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Album" }]
+                              },
+                              "subtitle": {
+                                "runs": [
+                                  { "text": "Album" },
+                                  { "text": " • " },
+                                  { "text": "2025" }
+                                ]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "similar artists" }] }
+                          }
+                        },
+                        "contents": [
+                          {
+                            "musicTwoRowItemRenderer": {
+                              "navigationEndpoint": {
+                                "browseEndpoint": { "browseId": "UC_TOP" }
+                              },
+                              "title": {
+                                "runs": [{ "text": "Top-Level Artist" }]
+                              },
+                              "subtitle": {
+                                "runs": [{ "text": "1M subscribers" }]
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val relatedPage = json.decodeFromString<BrowseResponse>(relatedBrowseJson).toRelatedPage()
+        assertEquals(listOf("VLPL_TOP"), relatedPage.playlists?.map { it.key })
+        assertEquals(listOf("Top-Level Mix"), relatedPage.playlists?.map { it.info?.name })
+        assertEquals(listOf("MPREb_TOP"), relatedPage.albums?.map { it.key })
+        assertEquals(listOf("Top-Level Album"), relatedPage.albums?.map { it.info?.name })
+        assertEquals(listOf("UC_TOP"), relatedPage.artists?.map { it.key })
+        assertEquals(listOf("Top-Level Artist"), relatedPage.artists?.map { it.info?.name })
     }
 
     @Ignore("Live network smoke test - run manually with internet access")

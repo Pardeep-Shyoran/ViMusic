@@ -381,6 +381,9 @@ fun OnlineSearch(
 
     LaunchedEffect(Unit) {
         delay(300)
-        runCatching { focusRequester.requestFocus() }
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Throwable) {
+        }
     }
 }

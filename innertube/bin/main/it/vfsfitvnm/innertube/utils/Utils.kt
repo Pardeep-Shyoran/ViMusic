@@ -2,8 +2,17 @@ package it.vfsfitvnm.innertube.utils
 
 import it.vfsfitvnm.innertube.Innertube
 import it.vfsfitvnm.innertube.models.NavigationEndpoint
+import it.vfsfitvnm.innertube.models.Runs
 import it.vfsfitvnm.innertube.models.SectionListRenderer
 import kotlin.coroutines.cancellation.CancellationException
+
+private fun Runs?.matchesHeaderText(expected: String): Boolean {
+    val target = expected.trim()
+    val firstRunText = this?.runs?.firstOrNull()?.text?.trim()
+    val fullText = this?.text?.trim()
+    return firstRunText.equals(target, ignoreCase = true) ||
+        fullText.equals(target, ignoreCase = true)
+}
 
 internal fun SectionListRenderer.findSectionByTitle(text: String): SectionListRenderer.Content? {
     return contents?.find { content ->
@@ -16,10 +25,7 @@ internal fun SectionListRenderer.findSectionByTitle(text: String): SectionListRe
                 .musicShelfRenderer
                 ?.title
 
-        title
-            ?.runs
-            ?.firstOrNull()
-            ?.text == text
+        title.matchesHeaderText(text)
     }
 }
 
@@ -30,9 +36,7 @@ internal fun SectionListRenderer.findSectionByStrapline(text: String): SectionLi
             ?.header
             ?.musicCarouselShelfBasicHeaderRenderer
             ?.strapline
-            ?.runs
-            ?.firstOrNull()
-            ?.text == text
+            .matchesHeaderText(text)
     }
 }
 

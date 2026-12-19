@@ -13,7 +13,13 @@ data class PlayerResponse(
     @Transient val resolvedClientName: String? = null,
 ) {
     val normalizedLoudnessDb: Float?
-        get() = playerConfig?.audioConfig?.normalizedLoudnessDb(resolvedClientName)
+        get() = playerConfig?.audioConfig?.let { config ->
+            if (config.hasClientMetadata || resolvedClientName == null) {
+                config.normalizedLoudnessDb
+            } else {
+                config.normalizedLoudnessDb(resolvedClientName)
+            }
+        }
 
     @Serializable
     data class PlayabilityStatus(
@@ -29,6 +35,7 @@ data class PlayerResponse(
         data class AudioConfig(
             private val loudnessDb: Double? = null,
             @Transient internal val isMusicClient: Boolean = false,
+            @Transient internal val hasClientMetadata: Boolean = false,
         ) {
             // Apply +7 dB offset only for music clients (ANDROID_MUSIC, WEB_REMIX)
             val normalizedLoudnessDb: Float?
@@ -64,8 +71,8 @@ data class PlayerResponse(
 
         @Serializable
         data class AdaptiveFormat(
-            val itag: Int,
-            val mimeType: String,
+            val itag: Int = 0,
+            val mimeType: String = "",
             val bitrate: Long? = null,
             val averageBitrate: Long? = null,
             val contentLength: Long? = null,
@@ -79,9 +86,9 @@ data class PlayerResponse(
             val cipher: String? = null,
         )
 
-        private companion object {
+        companion object {
             // Prefer Opus 160k (251), AAC 128k (140), Opus 70k (250), Opus 50k (249), AAC 48k (139)
-            val PREFERRED_AUDIO_ITAGS = intArrayOf(251, 140, 250, 249, 139)
+            private val PREFERRED_AUDIO_ITAGS = intArrayOf(251, 140, 250, 249, 139)
         }
     }
 
