@@ -2,12 +2,14 @@ package it.vfsfitvnm.vimusic.extractor
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -29,8 +31,11 @@ import org.schabi.newpipe.extractor.services.youtube.PoTokenResult
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.ByteArrayInputStream
 import java.io.Closeable
+import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 object NewPipePoTokenProvider : PoTokenProvider {
@@ -42,6 +47,9 @@ object NewPipePoTokenProvider : PoTokenProvider {
 
     private val appContext = AtomicReference<Context?>()
     private val generatorLock = Any()
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "poToken-cleanup").apply { isDaemon = true }
+    }
     private var generator: PoTokenGenerator? = null
     private var clientTokens: ClientTokenState? = null
     private var retryAfterMs = 0L
@@ -71,13 +79,26 @@ object NewPipePoTokenProvider : PoTokenProvider {
         return runCatching {
             generatePoToken(context, videoId, forceRecreate = false)
         }.recoverCatching { error ->
+            if (error.isThreadInterruption()) {
+                if (error is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                throw error
+            }
             Log.w(TAG, "Failed to create Web poToken; retrying with a new WebView", error)
             generatePoToken(context, videoId, forceRecreate = true)
         }.onFailure { error ->
-            synchronized(generatorLock) {
-                retryAfterMs = System.currentTimeMillis() + RETRY_COOLDOWN_MILLIS
+            if (error.isThreadInterruption()) {
+                if (error is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                Log.d(TAG, "Web poToken generation interrupted", error)
+            } else {
+                synchronized(generatorLock) {
+                    retryAfterMs = System.currentTimeMillis() + RETRY_COOLDOWN_MILLIS
+                }
+                Log.w(TAG, "Web poToken unavailable; retrying after cooldown", error)
             }
-            Log.w(TAG, "Web poToken unavailable; retrying after cooldown", error)
         }.getOrNull()
     }
 
@@ -94,48 +115,73 @@ object NewPipePoTokenProvider : PoTokenProvider {
         }
     }
 
+    internal fun clearDeadGeneratorAsync(deadGenerator: PoTokenGenerator) {
+        cleanupExecutor.execute {
+            synchronized(generatorLock) {
+                if (generator === deadGenerator) {
+                    generator = null
+                    clientTokens = null
+                    retryAfterMs = 0L
+                }
+            }
+            try {
+                deadGenerator.close()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Failed to close dead poToken generator", error)
+            }
+        }
+    }
+
+    private fun Throwable.isThreadInterruption(): Boolean {
+        var current: Throwable? = this
+        while (current != null) {
+            if (current is InterruptedException) return true
+            if (current is InterruptedIOException && Thread.currentThread().isInterrupted) return true
+            current = current.cause
+        }
+        return false
+    }
+
     private fun generatePoToken(
         context: Context,
         videoId: String,
         forceRecreate: Boolean,
-    ): PoTokenResult {
-        val activeGenerator: PoTokenGenerator
-        val activeTokens: ClientTokenState
-
-        synchronized(generatorLock) {
-            if (forceRecreate || generator == null || generator?.isExpired() == true) {
-                try {
-                    generator?.close()
-                } catch (error: Throwable) {
-                    Log.w(TAG, "Failed to close expired poToken generator", error)
-                }
-                generator = WebViewPoTokenGenerator.create(context, client)
-                clientTokens = null
+    ): PoTokenResult = synchronized(generatorLock) {
+        if (forceRecreate || generator == null || generator?.isExpired() == true) {
+            try {
+                generator?.close()
+            } catch (error: Throwable) {
+                Log.w(TAG, "Failed to close expired poToken generator", error)
             }
-
-            activeGenerator = checkNotNull(generator)
-            activeTokens = clientTokens ?: run {
-                val requestInfo = InnertubeClientRequestInfo.ofWebClient().also {
-                    it.clientInfo.clientVersion = YoutubeParsingHelper.getClientVersion()
-                }
-                val visitorData = YoutubeParsingHelper.getVisitorDataFromInnertube(
-                    requestInfo,
-                    NewPipe.getPreferredLocalization(),
-                    NewPipe.getPreferredContentCountry(),
-                    YoutubeParsingHelper.getYouTubeHeaders(),
-                    YoutubeParsingHelper.YOUTUBEI_V1_URL,
-                    null,
-                    false
-                )
-                ClientTokenState(
-                    visitorData = visitorData,
-                    streamingPoToken = activeGenerator.generatePoToken(visitorData),
-                ).also { clientTokens = it }
+            generator = null
+            clientTokens = null
+            generator = WebViewPoTokenGenerator.create(context, client) { dead ->
+                clearDeadGeneratorAsync(dead)
             }
-            retryAfterMs = 0L
         }
 
-        return PoTokenResult(
+        val activeGenerator = checkNotNull(generator)
+        val activeTokens = clientTokens ?: run {
+            val requestInfo = InnertubeClientRequestInfo.ofWebClient().also {
+                it.clientInfo.clientVersion = YoutubeParsingHelper.getClientVersion()
+            }
+            val visitorData = YoutubeParsingHelper.getVisitorDataFromInnertube(
+                requestInfo,
+                NewPipe.getPreferredLocalization(),
+                NewPipe.getPreferredContentCountry(),
+                YoutubeParsingHelper.getYouTubeHeaders(),
+                YoutubeParsingHelper.YOUTUBEI_V1_URL,
+                null,
+                false
+            )
+            ClientTokenState(
+                visitorData = visitorData,
+                streamingPoToken = activeGenerator.generatePoToken(visitorData),
+            ).also { clientTokens = it }
+        }
+        retryAfterMs = 0L
+
+        PoTokenResult(
             activeTokens.visitorData,
             activeGenerator.generatePoToken(videoId),
             activeTokens.streamingPoToken,
@@ -151,25 +197,101 @@ object NewPipePoTokenProvider : PoTokenProvider {
     private const val RETRY_COOLDOWN_MILLIS = 30_000L
 }
 
-private interface PoTokenGenerator : Closeable {
+internal interface PoTokenGenerator : Closeable {
     fun generatePoToken(identifier: String): String
     fun isExpired(): Boolean
+}
+
+internal class PoTokenCallbackState {
+    private val lock = Any()
+    private var tokenLatch: CountDownLatch? = null
+    private var expectedTokenIdentifier: String? = null
+    private var tokenResult: String? = null
+    private var tokenError: Throwable? = null
+    private var terminalError: Throwable? = null
+
+    fun begin(identifier: String): CountDownLatch = synchronized(lock) {
+        terminalError?.let { throw it }
+        val latch = CountDownLatch(1)
+        tokenLatch = latch
+        expectedTokenIdentifier = identifier
+        tokenResult = null
+        tokenError = null
+        latch
+    }
+
+    fun onResult(identifier: String, encodedToken: String) {
+        synchronized(lock) {
+            if (identifier != expectedTokenIdentifier) return
+            tokenResult = encodedToken
+            tokenError = null
+            tokenLatch?.countDown()
+        }
+    }
+
+    fun onError(identifier: String, error: Throwable) {
+        synchronized(lock) {
+            if (identifier != expectedTokenIdentifier) return
+            tokenResult = null
+            tokenError = error
+            tokenLatch?.countDown()
+        }
+    }
+
+    fun failAll(error: Throwable) {
+        synchronized(lock) {
+            if (terminalError == null) {
+                terminalError = error
+            }
+            tokenError = tokenError ?: error
+            tokenResult = null
+            tokenLatch?.countDown()
+        }
+    }
+
+    fun consumeResult(latch: CountDownLatch): String = synchronized(lock) {
+        try {
+            tokenError?.let { throw it }
+            terminalError?.let { throw it }
+            tokenResult ?: throw PoTokenException("poToken result is empty")
+        } finally {
+            clearLocked(latch)
+        }
+    }
+
+    fun clear(latch: CountDownLatch) {
+        synchronized(lock) {
+            clearLocked(latch)
+        }
+    }
+
+    private fun clearLocked(latch: CountDownLatch) {
+        if (tokenLatch === latch) {
+            tokenLatch = null
+            expectedTokenIdentifier = null
+            tokenResult = null
+            tokenError = null
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 private class WebViewPoTokenGenerator private constructor(
     context: Context,
-    private val client: OkHttpClient
+    private val client: OkHttpClient,
+    private val onRenderProcessGoneCallback: (PoTokenGenerator) -> Unit,
 ) : PoTokenGenerator {
     private val webView = WebView(context)
     private var expiresAtMs = 0L
     private val initLatch = CountDownLatch(1)
     private val initError = AtomicReference<Throwable?>()
     private val generationLock = Any()
-    private val tokenLock = Any()
-    private var tokenLatch: CountDownLatch? = null
-    private var tokenResult: String? = null
-    private var tokenError: Throwable? = null
+    private val lifecycleLock = Any()
+    private var inFlightGenerations = 0
+    private var closed = false
+    private var closePending = false
+    private val renderProcessGone = AtomicBoolean(false)
+    private val callbackState = PoTokenCallbackState()
 
     init {
         webView.settings.apply {
@@ -202,6 +324,23 @@ private class WebViewPoTokenGenerator private constructor(
                 emptyMap(),
                 ByteArrayInputStream(ByteArray(0))
             )
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    detail?.didCrash()
+                } else {
+                    null
+                }
+                val error = PoTokenException("WebView render process gone (didCrash=$didCrash)")
+                renderProcessGone.set(true)
+                failInitialization(error)
+                callbackState.failAll(error)
+                onRenderProcessGoneCallback(this@WebViewPoTokenGenerator)
+                return true
+            }
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -278,80 +417,109 @@ private class WebViewPoTokenGenerator private constructor(
     }
 
     @JavascriptInterface
-    @Suppress("UnusedParameter")
     fun onObtainPoTokenResult(identifier: String, poTokenU8: String) {
-        val result = runCatching { u8ToBase64(poTokenU8) }
-        synchronized(tokenLock) {
-            result.onSuccess { encoded ->
-                tokenResult = encoded
-                tokenError = null
-            }.onFailure { error ->
-                tokenResult = null
-                tokenError = error
-            }
-            tokenLatch?.countDown()
-        }
+        runCatching { u8ToBase64(poTokenU8) }
+            .onSuccess { encoded -> callbackState.onResult(identifier, encoded) }
+            .onFailure { error -> callbackState.onError(identifier, error) }
     }
 
     @JavascriptInterface
-    @Suppress("UnusedParameter")
     fun onObtainPoTokenError(identifier: String, error: String) {
-        synchronized(tokenLock) {
-            tokenError = PoTokenException(error)
-            tokenLatch?.countDown()
-        }
+        callbackState.onError(identifier, PoTokenException(error))
     }
 
     override fun generatePoToken(identifier: String): String = synchronized(generationLock) {
-        generatePoTokenLocked(identifier)
+        synchronized(lifecycleLock) {
+            if (closed || renderProcessGone.get()) {
+                throw PoTokenException("poToken WebView is closed")
+            }
+            inFlightGenerations++
+        }
+        try {
+            generatePoTokenLocked(identifier)
+        } finally {
+            val destroyNow = synchronized(lifecycleLock) {
+                inFlightGenerations--
+                if (inFlightGenerations == 0 && closePending) {
+                    closePending = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (destroyNow) {
+                destroyWebView()
+            }
+        }
     }
 
     private fun generatePoTokenLocked(identifier: String): String {
-        val latch = CountDownLatch(1)
-        synchronized(tokenLock) {
-            tokenLatch = latch
-            tokenResult = null
-            tokenError = null
-        }
+        val latch = callbackState.begin(identifier)
+        try {
+            runOnMain {
+                if (isClosedOrDead()) return@runOnMain
+                val escapedIdentifier = JsonWriter.string(identifier)
+                webView.evaluateJavascript(
+                    """(() => { try {
+                        const identifier = $escapedIdentifier
+                        const u8Identifier = ${stringToU8(identifier)}
+                        const poTokenU8 = obtainPoToken(webPoSignalOutput, integrityToken, u8Identifier)
+                        let poTokenU8String = ""
+                        for (let i = 0; i < poTokenU8.length; i++) {
+                            if (i != 0) poTokenU8String += ","
+                            poTokenU8String += poTokenU8[i]
+                        }
+                        $JS_INTERFACE.onObtainPoTokenResult(identifier, poTokenU8String)
+                    } catch (error) {
+                        $JS_INTERFACE.onObtainPoTokenError($escapedIdentifier, error + "\n" + error.stack)
+                    } })()""",
+                    null
+                )
+            }
 
-        runOnMain {
-            val escapedIdentifier = JsonWriter.string(identifier)
-            webView.evaluateJavascript(
-                """try {
-                    identifier = $escapedIdentifier
-                    u8Identifier = ${stringToU8(identifier)}
-                    poTokenU8 = obtainPoToken(webPoSignalOutput, integrityToken, u8Identifier)
-                    poTokenU8String = ""
-                    for (i = 0; i < poTokenU8.length; i++) {
-                        if (i != 0) poTokenU8String += ","
-                        poTokenU8String += poTokenU8[i]
-                    }
-                    $JS_INTERFACE.onObtainPoTokenResult(identifier, poTokenU8String)
-                } catch (error) {
-                    $JS_INTERFACE.onObtainPoTokenError(identifier, error + "\n" + error.stack)
-                }""",
-                null
-            )
-        }
+            if (!latch.await(TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw PoTokenException("Timed out while generating poToken")
+            }
 
-        if (!latch.await(TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            throw PoTokenException("Timed out while generating poToken")
-        }
-
-        synchronized(tokenLock) {
-            tokenError?.let { throw it }
-            return tokenResult ?: throw PoTokenException("poToken result is empty")
+            return callbackState.consumeResult(latch)
+        } finally {
+            callbackState.clear(latch)
         }
     }
 
-    override fun isExpired(): Boolean = System.currentTimeMillis() >= expiresAtMs
+    private fun isClosedOrDead(): Boolean =
+        renderProcessGone.get() || synchronized(lifecycleLock) { closed }
+
+    override fun isExpired(): Boolean =
+        isClosedOrDead() || System.currentTimeMillis() >= expiresAtMs
 
     override fun close() {
+        val closeError = PoTokenException("poToken WebView closed")
+        failInitialization(closeError)
+        callbackState.failAll(closeError)
+        val destroyNow = synchronized(lifecycleLock) {
+            if (closed) return
+            closed = true
+            if (inFlightGenerations == 0) {
+                true
+            } else {
+                closePending = true
+                false
+            }
+        }
+        if (destroyNow) {
+            destroyWebView()
+        }
+    }
+
+    private fun destroyWebView() {
         runOnMain {
-            webView.loadUrl("about:blank")
-            webView.clearHistory()
-            webView.clearCache(true)
-            webView.onPause()
+            if (!renderProcessGone.get()) {
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                webView.clearCache(true)
+                webView.onPause()
+            }
             webView.removeAllViews()
             webView.destroy()
         }
@@ -383,32 +551,37 @@ private class WebViewPoTokenGenerator private constructor(
     }
 
     companion object {
-        fun create(context: Context, client: OkHttpClient): WebViewPoTokenGenerator {
+        fun create(
+            context: Context,
+            client: OkHttpClient,
+            onRenderProcessGoneCallback: (PoTokenGenerator) -> Unit = {},
+        ): WebViewPoTokenGenerator {
             val ref = AtomicReference<WebViewPoTokenGenerator?>()
             runOnMain {
-                ref.set(WebViewPoTokenGenerator(context, client).also { it.initialize(context) })
+                ref.set(
+                    WebViewPoTokenGenerator(context, client, onRenderProcessGoneCallback).also {
+                        it.initialize(context)
+                    }
+                )
             }
 
             val generator = requireNotNull(ref.get()) {
                 "Failed to create WebView poToken generator"
             }
 
-            if (!generator.initLatch.await(INIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                try {
-                    generator.close()
-                } catch (closeError: Throwable) {
-                    Log.w("NewPipePoTokenProvider", "Failed to close timed-out poToken WebView", closeError)
+            try {
+                if (!generator.initLatch.await(INIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    throw PoTokenException("Timed out while initializing poToken WebView")
                 }
-                throw PoTokenException("Timed out while initializing poToken WebView")
-            }
 
-            generator.initError.get()?.let {
+                generator.initError.get()?.let { throw it }
+            } catch (error: Throwable) {
                 try {
                     generator.close()
                 } catch (closeError: Throwable) {
                     Log.w("NewPipePoTokenProvider", "Failed to close failed poToken WebView", closeError)
                 }
-                throw it
+                throw error
             }
 
             return generator
@@ -447,7 +620,7 @@ private class WebViewPoTokenGenerator private constructor(
     }
 }
 
-private class PoTokenException(message: String) : RuntimeException(message)
+internal class PoTokenException(message: String) : RuntimeException(message)
 
 private fun parseChallengeData(rawChallengeData: String): String {
     val scrambled = JsonParser.array().from(rawChallengeData)

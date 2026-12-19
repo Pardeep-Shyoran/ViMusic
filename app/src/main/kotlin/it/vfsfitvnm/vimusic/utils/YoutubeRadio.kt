@@ -20,6 +20,7 @@ data class YouTubeRadio(
     private var nextContinuation: String? = null
     private var hasInitialized = false
     private val seenMediaIds = HashSet<String>(initialSeenIds)
+    private val seenContinuations = HashSet<String>()
     private val mutex = Mutex()
 
     fun seedSeenIds(ids: Collection<String>) {
@@ -30,44 +31,54 @@ data class YouTubeRadio(
         }
     }
 
-    suspend fun process(): List<MediaItem> = mutex.withLock {
+    suspend fun process(): List<MediaItem> =
+        processSongs().map(Innertube.SongItem::asMediaItem)
+
+    internal suspend fun processSongs(
+        fetchNext: suspend (NextBody) -> Result<Innertube.NextPage>? = { body ->
+            withContext(Dispatchers.IO) { Innertube.nextPage(body) }
+        },
+        fetchContinuation: suspend (ContinuationBody) -> Result<Innertube.ItemsPage<Innertube.SongItem>?>? = { body ->
+            withContext(Dispatchers.IO) { Innertube.nextPage(body) }
+        },
+    ): List<Innertube.SongItem> = mutex.withLock {
         val continuation = nextContinuation
         if (hasInitialized && continuation == null) {
             return@withLock emptyList()
         }
-
-        var mediaItems: List<MediaItem>? = null
-
-        val result = withContext(Dispatchers.IO) {
-            if (continuation == null) {
-                Innertube.nextPage(
-                    NextBody(
-                        videoId = videoId,
-                        playlistId = playlistId,
-                        params = parameters,
-                        playlistSetVideoId = playlistSetVideoId
-                    )
-                )?.map { nextResult ->
-                    playlistId = nextResult.playlistId
-                    parameters = nextResult.params
-                    playlistSetVideoId = nextResult.playlistSetVideoId
-
-                    nextResult.itemsPage
-                }
-            } else {
-                Innertube.nextPage(ContinuationBody(continuation = continuation))
-            }
+        if (continuation != null && continuation in seenContinuations) {
+            nextContinuation = null
+            return@withLock emptyList()
         }
 
-        result?.getOrNull()?.let { songsPage ->
-            hasInitialized = true
-            val uniqueSongs = synchronized(seenMediaIds) {
-                filterUniqueSongItems(songsPage.items, seenIds = seenMediaIds)
+        val result = if (continuation == null) {
+            fetchNext(
+                NextBody(
+                    videoId = videoId,
+                    playlistId = playlistId,
+                    params = parameters,
+                    playlistSetVideoId = playlistSetVideoId
+                )
+            )?.map { nextResult ->
+                playlistId = nextResult.playlistId
+                parameters = nextResult.params
+                playlistSetVideoId = nextResult.playlistSetVideoId
+
+                nextResult.itemsPage
             }
-            mediaItems = uniqueSongs.map(Innertube.SongItem::asMediaItem)
-            nextContinuation = songsPage.continuation?.takeUnless { continuation == it }
+        } else {
+            fetchContinuation(ContinuationBody(continuation = continuation))
         }
 
-        mediaItems ?: emptyList()
+        val songsPage = result?.getOrNull() ?: return@withLock emptyList()
+        hasInitialized = true
+        if (continuation != null) {
+            seenContinuations.add(continuation)
+        }
+        val uniqueSongs = synchronized(seenMediaIds) {
+            filterUniqueSongItems(songsPage.items, seenIds = seenMediaIds)
+        }
+        nextContinuation = songsPage.continuation?.takeUnless { it.isBlank() || it in seenContinuations }
+        uniqueSongs
     }
 }

@@ -104,7 +104,11 @@ class KatHttp3Downloader(
             if (rawResponse.status == HTTP_TOO_MANY_REQUESTS) {
                 throw ReCaptchaException("reCaptcha Challenge requested", request.url())
             }
-            val decoded = rawResponse.decodeContent()
+            val decoded = try {
+                rawResponse.decodeContent()
+            } catch (decodeError: Exception) {
+                throw IncompleteHttp3ResponseException("HTTP/3 response decode failed", decodeError)
+            }
             if (decoded.status !in 200..299) {
                 val target = if (BuildConfig.DEBUG) {
                     request.url()
@@ -172,7 +176,10 @@ class KatHttp3Downloader(
     }
 }
 
-internal class IncompleteHttp3ResponseException(message: String) : IOException(message)
+internal class IncompleteHttp3ResponseException(
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 internal fun sanitizeHttp3Headers(
     headers: Iterable<Pair<String, String>>,
@@ -373,7 +380,7 @@ internal object Http3OriginPolicy {
 
         val now = SystemClock.elapsedRealtime()
         val parsed = altSvcValues
-            .flatMap { parseAltSvcHeader(it, origin.port, now) }
+            .flatMap { parseAltSvcHeader(it, now) }
             .firstOrNull { alt ->
                 alt.protocolId == HTTP3_ALPN &&
                     (alt.host == null || alt.host == origin.host) &&
@@ -395,14 +402,13 @@ internal object Http3OriginPolicy {
 
     private fun parseAltSvcHeader(
         headerValue: String,
-        defaultPort: Int,
         nowElapsedMillis: Long,
     ): List<AlternativeService> = headerValue.split(',').mapNotNull { entry ->
         val match = ALT_VALUE_REGEX.find(entry.trim()) ?: return@mapNotNull null
         val protocolId = match.groupValues[1].lowercase(Locale.ROOT)
         val authority = match.groupValues[2]
         val params = match.groupValues[3]
-        val (host, port) = parseAuthority(authority, defaultPort) ?: return@mapNotNull null
+        val (host, port) = parseAuthority(authority) ?: return@mapNotNull null
         val maxAgeSeconds = params.split(';')
             .asSequence()
             .map { it.trim() }
@@ -423,12 +429,12 @@ internal object Http3OriginPolicy {
         )
     }
 
-    private fun parseAuthority(authority: String, defaultPort: Int): Pair<String?, Int>? {
+    internal fun parseAuthority(authority: String): Pair<String?, Int>? {
         if (authority.isEmpty()) return null
         val colonIdx = authority.lastIndexOf(':')
-        if (colonIdx < 0) return null
+        if (colonIdx < 0 || colonIdx < authority.lastIndexOf(']')) return null
         val hostPart = authority.substring(0, colonIdx).takeIf { it.isNotEmpty() }
-        val port = authority.substring(colonIdx + 1).toIntOrNull() ?: defaultPort
+        val port = authority.substring(colonIdx + 1).toIntOrNull()?.takeIf { it in 1..MAX_PORT } ?: return null
         return hostPart to port
     }
 
@@ -460,6 +466,7 @@ internal object Http3OriginPolicy {
     private const val DEFAULT_ALT_SVC_MAX_AGE_SECONDS = 86_400L
     private const val TLS_FAILURE_COOLDOWN_MILLIS = 30 * 60 * 1_000L
     private const val MAX_FAILURES = 4
+    private const val MAX_PORT = 65_535
     private val MILLIS_PER_SECOND = BigInteger.valueOf(1_000L)
     private val FAILURE_COOLDOWNS_MILLIS = longArrayOf(
         5_000L,

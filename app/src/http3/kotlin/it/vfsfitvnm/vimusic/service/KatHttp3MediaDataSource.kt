@@ -6,6 +6,7 @@ package it.vfsfitvnm.vimusic.service
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
@@ -21,15 +22,18 @@ import dev.kathttp3.KatHttp3Request
 import dev.kathttp3.KatHttp3StreamEvent
 import dev.kathttp3.ResolvedAddress
 import it.vfsfitvnm.vimusic.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.Inet4Address
@@ -67,6 +71,7 @@ class KatHttp3MediaDataSource(
     private var opened = false
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
     private var bytesRead = 0L
+    private var stripSensitiveHeadersOnRedirect = false
     private val h3Active = AtomicBoolean(false)
 
     override fun setRequestProperty(name: String, value: String) {
@@ -91,118 +96,167 @@ class KatHttp3MediaDataSource(
     override fun open(dataSpec: DataSpec): Long {
         this.dataSpec = dataSpec
         bytesRead = 0L
+        stripSensitiveHeadersOnRedirect = false
         transferInitializing(dataSpec)
         responseUri = dataSpec.uri
         try {
-            if (!isHttp3Enabled() || !Http3OriginPolicy.shouldAttemptHttp3(dataSpec.uri.toString())) {
-                return openFallback(dataSpec, null)
-            }
-            var lastError: IOException? = null
-            for (attempt in 0 until H3_OPEN_ATTEMPTS) {
-                val h3Attempt = H3Attempt(StreamState(), clientReleaser)
-                val completion = CompletableDeferred<H3Attempt>()
-                h3Attempt.openJob = STREAM_SCOPE.launch {
-                    try {
-                        val activeClient = clientFactory()
-                        h3Attempt.client = activeClient
-                        val activeCall = activeClient.executeStreaming(
-                            KatHttp3Request(
-                                method = dataSpec.methodString(),
-                                url = dataSpec.uri.toString(),
-                                headers = requestHeaders(dataSpec),
-                                body = dataSpec.httpBody
+            var currentSpec = dataSpec
+            var redirects = 0
+            while (true) {
+                val currentUrl = currentSpec.uri.toString()
+                if (!isHttp3Enabled() || !Http3OriginPolicy.shouldAttemptHttp3(currentUrl)) {
+                    this.dataSpec = currentSpec
+                    return openFallback(currentSpec, null, dataSpec)
+                }
+                var lastError: IOException? = null
+                var redirectHeaders: Headers? = null
+                for (attempt in 0 until H3_OPEN_ATTEMPTS) {
+                    val h3Attempt = H3Attempt(StreamState(), clientReleaser)
+                    val completion = CompletableDeferred<H3Attempt>()
+                    val attemptHeaders = requestHeaders(currentSpec)
+                    h3Attempt.openJob = STREAM_SCOPE.launch {
+                        try {
+                            val activeClient = clientFactory()
+                            h3Attempt.client = activeClient
+                            val activeCall = activeClient.executeStreaming(
+                                KatHttp3Request(
+                                    method = currentSpec.methodString(),
+                                    url = currentUrl,
+                                    headers = attemptHeaders,
+                                    body = currentSpec.httpBody
+                                )
                             )
-                        )
-                        h3Attempt.call = activeCall
-                        h3Attempt.collector = STREAM_SCOPE.launch {
-                            try {
-                                activeCall.events.collect { event ->
-                                    when (event) {
-                                        is KatHttp3StreamEvent.Headers ->
-                                            h3Attempt.state.onHeaders(event.status, event.headers)
-                                        is KatHttp3StreamEvent.Body ->
-                                            h3Attempt.state.onBody(event.bytes)
+                            h3Attempt.call = activeCall
+                            h3Attempt.collector = STREAM_SCOPE.launch {
+                                try {
+                                    activeCall.events.collect { event ->
+                                        when (event) {
+                                            is KatHttp3StreamEvent.Headers ->
+                                                h3Attempt.state.onHeaders(event.status, event.headers)
+                                            is KatHttp3StreamEvent.Body ->
+                                                h3Attempt.state.onBody(event.bytes)
+                                        }
                                     }
+                                    h3Attempt.state.onComplete()
+                                } catch (error: Throwable) {
+                                    if (!h3Attempt.state.isClosed) {
+                                        h3Attempt.state.onFailure(IOException("HTTP/3 media stream failed", error))
+                                    }
+                                } finally {
+                                    if (stream === h3Attempt.state) {
+                                        releaseH3Transport()
+                                    }
+                                    h3Attempt.releaseClient()
+                                    if (activeAttempt === h3Attempt) activeAttempt = null
                                 }
-                                h3Attempt.state.onComplete()
-                            } catch (error: Throwable) {
-                                if (!h3Attempt.state.isClosed) {
-                                    h3Attempt.state.onFailure(IOException("HTTP/3 media stream failed", error))
-                                }
-                            } finally {
-                                if (stream === h3Attempt.state) {
-                                    releaseH3Transport()
-                                }
-                                h3Attempt.releaseClient()
-                                if (activeAttempt === h3Attempt) activeAttempt = null
                             }
+                            val headers = h3Attempt.state.awaitHeaders(HEADERS_WAIT_MILLIS)
+                            h3Attempt.headers = headers
+                            if (headers != null && isRedirectStatus(headers.status)) {
+                                h3Attempt.responseError = null
+                                h3Attempt.hasFirstBody = false
+                            } else {
+                                h3Attempt.responseError = headers?.let { validateRangeResponse(currentSpec, it) }
+                                h3Attempt.hasFirstBody = headers != null && h3Attempt.responseError == null &&
+                                    (!requiresFirstBody(currentSpec, headers) ||
+                                        h3Attempt.state.awaitFirstBody(FIRST_BODY_WAIT_MILLIS))
+                            }
+                            completion.complete(h3Attempt)
+                        } catch (error: Throwable) {
+                            completion.completeExceptionally(error)
                         }
-                        val headers = h3Attempt.state.awaitHeaders(HEADERS_WAIT_MILLIS)
-                        h3Attempt.headers = headers
-                        h3Attempt.responseError = headers?.let { validateRangeResponse(dataSpec, it) }
-                        h3Attempt.hasFirstBody = headers != null && h3Attempt.responseError == null &&
-                            (!requiresFirstBody(dataSpec, headers) ||
-                                h3Attempt.state.awaitFirstBody(FIRST_BODY_WAIT_MILLIS))
-                        completion.complete(h3Attempt)
-                    } catch (error: Throwable) {
-                        completion.completeExceptionally(error)
                     }
-                }
 
-                val result = try {
-                    runBlocking {
-                        withTimeout(H3_ATTEMPT_DEADLINE_MILLIS) { completion.await() }
+                    val result = try {
+                        runBlocking {
+                            withTimeout(H3_ATTEMPT_DEADLINE_MILLIS) { completion.await() }
+                        }
+                    } catch (error: Exception) {
+                        lastError = IOException("HTTP/3 media open watchdog timed out", error)
+                        h3Attempt.cancel()
+                        null
                     }
-                } catch (error: Exception) {
-                    lastError = IOException("HTTP/3 media open watchdog timed out", error)
+
+                    val headers = result?.headers
+                    if (headers != null && isRedirectStatus(headers.status)) {
+                        Http3OriginPolicy.recordHttp3Response(
+                            currentUrl,
+                            headers.status,
+                            headers.headers.map { it.name to it.value }
+                        )
+                        h3Attempt.cancel()
+                        redirectHeaders = headers
+                        break
+                    }
+
+                    if (headers != null && result.responseError == null && result.hasFirstBody) {
+                        this.dataSpec = currentSpec
+                        stream = h3Attempt.state
+                        call = h3Attempt.call
+                        collector = h3Attempt.collector
+                        activeAttempt = h3Attempt
+                        responseCode = headers.status
+                        responseHeaders = headers.headers.groupBy(KatHttp3Header::name, KatHttp3Header::value)
+                        responseUri = currentSpec.uri
+                        Http3OriginPolicy.recordHttp3Response(
+                            currentUrl,
+                            headers.status,
+                            headers.headers.map { it.name to it.value }
+                        )
+                        bytesRemaining = requestedLength(currentSpec)
+                        opened = true
+                        transferStarted(dataSpec)
+                        markH3TransportActive()
+                        if (h3Attempt.state.isTerminal) {
+                            releaseH3Transport()
+                        }
+                        return contentLength(currentSpec)
+                    }
+
+                    lastError = h3Attempt.responseError ?: h3Attempt.state.failure ?: lastError ?: when {
+                        headers == null -> IOException("HTTP/3 headers timed out")
+                        headers.status !in 200..299 -> IOException("HTTP/3 returned ${headers.status}")
+                        else -> IOException("HTTP/3 response body timed out")
+                    }
                     h3Attempt.cancel()
-                    null
+                    if (attempt + 1 < H3_OPEN_ATTEMPTS) {
+                        val switchedFamily = lastError.isNetworkUnreachable() &&
+                            addressFamilyFallback?.invoke(currentUrl, lastError) == true
+                        if (switchedFamily || lastError.isHttp3TransportFailure()) {
+                            clientInvalidator?.let { invalidator -> h3Attempt.client?.let(invalidator) }
+                        }
+                        if (!switchedFamily) break
+                        Thread.sleep(H3_OPEN_RETRY_BACKOFF_MILLIS)
+                    }
                 }
 
-                val headers = result?.headers
-                if (headers != null && result.responseError == null && result.hasFirstBody) {
-                    stream = h3Attempt.state
-                    call = h3Attempt.call
-                    collector = h3Attempt.collector
-                    activeAttempt = h3Attempt
-                    responseCode = headers.status
-                    responseHeaders = headers.headers.groupBy(KatHttp3Header::name, KatHttp3Header::value)
-                    Http3OriginPolicy.recordHttp3Response(
-                        dataSpec.uri.toString(),
-                        headers.status,
-                        headers.headers.map { it.name to it.value }
-                    )
-                    bytesRemaining = requestedLength(dataSpec)
-                    opened = true
-                    transferStarted(dataSpec)
-                    markH3TransportActive()
-                    if (h3Attempt.state.isTerminal) {
-                        releaseH3Transport()
+                if (redirectHeaders != null) {
+                    val location = redirectHeaders.headers
+                        .firstOrNull { it.name.equals(LOCATION_HEADER, ignoreCase = true) }
+                        ?.value
+                    if (location != null) {
+                        if (redirects >= MAX_PLAYBACK_REDIRECTS) {
+                            throw IOException("Too many redirects ($MAX_PLAYBACK_REDIRECTS)")
+                        }
+                        val nextSpec = resolveRedirectSpec(currentSpec, redirectHeaders.status, location)
+                        currentSpec = nextSpec.spec
+                        if (nextSpec.crossOrigin) {
+                            stripSensitiveHeadersOnRedirect = true
+                        }
+                        responseUri = currentSpec.uri
+                        redirects++
+                        continue
                     }
-                    return contentLength(dataSpec)
+                    lastError = IOException("HTTP/3 returned ${redirectHeaders.status} without Location")
                 }
 
-                lastError = h3Attempt.responseError ?: h3Attempt.state.failure ?: lastError ?: when {
-                    headers == null -> IOException("HTTP/3 headers timed out")
-                    headers.status !in 200..299 -> IOException("HTTP/3 returned ${headers.status}")
-                    else -> IOException("HTTP/3 response body timed out")
+                val failure = checkNotNull(lastError) {
+                    "HTTP/3 media open attempts exhausted without an error"
                 }
-                h3Attempt.cancel()
-                if (attempt + 1 < H3_OPEN_ATTEMPTS) {
-                    val switchedFamily = lastError.isNetworkUnreachable() &&
-                        addressFamilyFallback?.invoke(dataSpec.uri.toString(), lastError) == true
-                    if (switchedFamily || lastError.isHttp3TransportFailure()) {
-                        clientInvalidator?.let { invalidator -> h3Attempt.client?.let(invalidator) }
-                    }
-                    if (!switchedFamily) break
-                    Thread.sleep(H3_OPEN_RETRY_BACKOFF_MILLIS)
-                }
+                Http3OriginPolicy.recordHttp3Failure(currentUrl, failure)
+                this.dataSpec = currentSpec
+                return openFallback(currentSpec, failure, dataSpec)
             }
-            val failure = checkNotNull(lastError) {
-                "HTTP/3 media open attempts exhausted without an error"
-            }
-            Http3OriginPolicy.recordHttp3Failure(dataSpec.uri.toString(), failure)
-            return openFallback(dataSpec, failure)
         } catch (error: Throwable) {
             stopStreaming()
             if (error is HttpDataSource.InvalidResponseCodeException) throw error
@@ -293,7 +347,7 @@ class KatHttp3MediaDataSource(
         stopStreaming()
 
         val source = fallbackFactory.createDataSource().also { fallbackSource ->
-            requestProperties.forEach(fallbackSource::setRequestProperty)
+            filteredRequestProperties().forEach(fallbackSource::setRequestProperty)
         }
         try {
             source.open(resumeSpec)
@@ -350,6 +404,7 @@ class KatHttp3MediaDataSource(
             dataSpec = null
             bytesRemaining = C.LENGTH_UNSET.toLong()
             bytesRead = 0L
+            stripSensitiveHeadersOnRedirect = false
             currentChunk = null
             currentChunkOffset = 0
             if (opened) {
@@ -362,7 +417,11 @@ class KatHttp3MediaDataSource(
         }
     }
 
-    private fun openFallback(dataSpec: DataSpec, error: IOException?): Long {
+    private fun openFallback(
+        dataSpec: DataSpec,
+        error: IOException?,
+        transferSpec: DataSpec = dataSpec,
+    ): Long {
         if (error != null) {
             val detail = if (BuildConfig.DEBUG) {
                 "${dataSpec.uri}"
@@ -373,7 +432,7 @@ class KatHttp3MediaDataSource(
         }
         stopStreaming()
         val source = fallbackFactory.createDataSource().also { fallbackSource ->
-            requestProperties.forEach(fallbackSource::setRequestProperty)
+            filteredRequestProperties().forEach(fallbackSource::setRequestProperty)
         }
         return try {
             val length = source.open(dataSpec)
@@ -383,7 +442,7 @@ class KatHttp3MediaDataSource(
             )
             fallback = source
             opened = true
-            transferStarted(dataSpec)
+            transferStarted(transferSpec)
             length
         } catch (failure: Throwable) {
             try {
@@ -394,6 +453,79 @@ class KatHttp3MediaDataSource(
             throw failure
         }
     }
+
+    private fun filteredRequestProperties(): Map<String, String> =
+        if (!stripSensitiveHeadersOnRedirect) {
+            requestProperties
+        } else {
+            requestProperties.filterKeys { key ->
+                !key.equals("authorization", ignoreCase = true) &&
+                    !key.equals("cookie", ignoreCase = true)
+            }
+        }
+
+    private data class RedirectSpecResult(
+        val spec: DataSpec,
+        val crossOrigin: Boolean,
+    )
+
+    private fun resolveRedirectSpec(
+        spec: DataSpec,
+        statusCode: Int,
+        location: String,
+    ): RedirectSpecResult {
+        val currentHttpUrl = spec.uri.toString().toHttpUrlOrNull()
+            ?: throw IOException("Invalid current HTTP/3 URL")
+        val resolvedUrl = currentHttpUrl.resolve(location)?.toString()
+            ?: throw IOException("Invalid redirect Location")
+        val validatedUrl = validateYoutubeStreamingUrl(resolvedUrl)
+        val targetHttpUrl = validatedUrl.toHttpUrlOrNull()
+            ?: throw IOException("Malformed redirect URL")
+        val crossOrigin = !currentHttpUrl.host.equals(targetHttpUrl.host, ignoreCase = true) ||
+            currentHttpUrl.port != targetHttpUrl.port
+
+        val currentMethod = spec.methodString()
+        val redirectMethod = when (statusCode) {
+            HTTP_TEMP_REDIRECT, HTTP_PERM_REDIRECT -> currentMethod
+            HTTP_SEE_OTHER -> if (currentMethod == "GET" || currentMethod == "HEAD") currentMethod else "GET"
+            else -> if (currentMethod == "POST") "GET" else currentMethod
+        }
+
+        val updatedHeaders = spec.httpRequestHeaders.filterKeys { key ->
+            val dropSensitive = crossOrigin && (
+                key.equals("authorization", ignoreCase = true) ||
+                    key.equals("cookie", ignoreCase = true)
+                )
+            val dropBodyHeaders = redirectMethod != currentMethod && (
+                key.equals("transfer-encoding", ignoreCase = true) ||
+                    key.equals("content-length", ignoreCase = true) ||
+                    key.equals("content-type", ignoreCase = true)
+                )
+            !dropSensitive && !dropBodyHeaders
+        }
+
+        val nextBuilder = spec.buildUpon()
+            .setUri(validatedUrl.toUri())
+            .setHttpRequestHeaders(updatedHeaders)
+
+        if (redirectMethod != currentMethod) {
+            nextBuilder.setHttpMethod(
+                if (redirectMethod == "HEAD") DataSpec.HTTP_METHOD_HEAD else DataSpec.HTTP_METHOD_GET
+            ).setHttpBody(null)
+        }
+
+        return RedirectSpecResult(
+            spec = nextBuilder.build(),
+            crossOrigin = crossOrigin,
+        )
+    }
+
+    private fun isRedirectStatus(status: Int): Boolean =
+        status == HTTP_MOVED_PERM ||
+            status == HTTP_MOVED_TEMP ||
+            status == HTTP_SEE_OTHER ||
+            status == HTTP_TEMP_REDIRECT ||
+            status == HTTP_PERM_REDIRECT
 
     private fun stopStreaming() {
         stream?.close()
@@ -451,7 +583,7 @@ class KatHttp3MediaDataSource(
     }
 
     private fun requestHeaders(dataSpec: DataSpec): List<KatHttp3Header> = sanitizeHttp3Headers(
-        headers = (requestProperties + dataSpec.httpRequestHeaders).asSequence().map { it.key to it.value }.asIterable(),
+        headers = (filteredRequestProperties() + dataSpec.httpRequestHeaders).asSequence().map { it.key to it.value }.asIterable(),
         defaultAcceptEncoding = "identity",
         contentLength = dataSpec.httpBody?.size?.toLong()
     ).toMutableList().apply {
@@ -547,16 +679,26 @@ class KatHttp3MediaDataSource(
             items.close(error)
         }
 
-        fun awaitHeaders(timeoutMillis: Long): Headers? = try {
-            runBlocking { withTimeout(timeoutMillis) { headers.await() } }
+        suspend fun awaitHeaders(timeoutMillis: Long): Headers? = try {
+            withTimeout(timeoutMillis) { headers.await() }
+        } catch (error: TimeoutCancellationException) {
+            failure = failure ?: IOException("HTTP/3 headers unavailable", error)
+            null
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             failure = failure ?: IOException("HTTP/3 headers unavailable", error)
             null
         }
 
-        fun awaitFirstBody(timeoutMillis: Long): Boolean = try {
-            runBlocking { withTimeout(timeoutMillis) { firstBody.await() } }
+        suspend fun awaitFirstBody(timeoutMillis: Long): Boolean = try {
+            withTimeout(timeoutMillis) { firstBody.await() }
             failure == null
+        } catch (error: TimeoutCancellationException) {
+            failure = failure ?: IOException("HTTP/3 body unavailable", error)
+            false
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             failure = failure ?: IOException("HTTP/3 body unavailable", error)
             false
@@ -630,7 +772,13 @@ class KatHttp3MediaDataSource(
         const val STREAM_DELIVERY_STALL_MILLIS = 35_000L
         const val HTTP_PARTIAL_CONTENT = 206
         const val HTTP_NO_CONTENT = 204
+        const val HTTP_MOVED_PERM = 301
+        const val HTTP_MOVED_TEMP = 302
+        const val HTTP_SEE_OTHER = 303
         const val HTTP_NOT_MODIFIED = 304
+        const val HTTP_TEMP_REDIRECT = 307
+        const val HTTP_PERM_REDIRECT = 308
+        const val LOCATION_HEADER = "location"
         const val CONTENT_RANGE_HEADER = "content-range"
         const val CONTENT_LENGTH_HEADER = "content-length"
         val CONTENT_RANGE_PATTERN = Regex("bytes\\s+(\\d+)-\\d+/(?:\\d+|\\*)", RegexOption.IGNORE_CASE)
