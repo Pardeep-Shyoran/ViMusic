@@ -15,7 +15,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.pardeepshyoran.vimusic"
+        applicationId = "it.vfsfitvnm.vimusic"
         minSdk = 24
         targetSdk = 36
         versionCode = 23
