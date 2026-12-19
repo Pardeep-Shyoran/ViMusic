@@ -21,22 +21,7 @@ suspend fun <T : Innertube.Item> Innertube.itemsPage(
         body = body,
     )
 
-    val sectionListRendererContent = response
-        .contents
-        ?.singleColumnBrowseResultsRenderer
-        ?.tabs
-        ?.firstOrNull()
-        ?.tabRenderer
-        ?.content
-        ?.sectionListRenderer
-        ?.contents
-        ?.firstOrNull()
-
-    itemsPageFromMusicShelRendererOrGridRenderer(
-        musicShelfRenderer = sectionListRendererContent
-            ?.musicShelfRenderer,
-        gridRenderer = sectionListRendererContent
-            ?.gridRenderer,
+    response.toItemsPage(
         fromMusicResponsiveListItemRenderer = fromMusicResponsiveListItemRenderer,
         fromMusicTwoRowItemRenderer = fromMusicTwoRowItemRenderer,
     )
@@ -52,10 +37,57 @@ suspend fun <T : Innertube.Item> Innertube.itemsPage(
         body = body,
     )
 
-    itemsPageFromMusicShelRendererOrGridRenderer(
-        musicShelfRenderer = response
-            .continuationContents
-            ?.musicShelfContinuation,
+    response.toItemsPage(
+        fromMusicResponsiveListItemRenderer = fromMusicResponsiveListItemRenderer,
+        fromMusicTwoRowItemRenderer = fromMusicTwoRowItemRenderer,
+    )
+}
+
+internal fun <T : Innertube.Item> BrowseResponse.toItemsPage(
+    fromMusicResponsiveListItemRenderer: (MusicResponsiveListItemRenderer) -> T? = { null },
+    fromMusicTwoRowItemRenderer: (MusicTwoRowItemRenderer) -> T? = { null },
+): Innertube.ItemsPage<T>? {
+    val sectionContents = contents
+        ?.singleColumnBrowseResultsRenderer
+        ?.tabs
+        ?.firstOrNull()
+        ?.tabRenderer
+        ?.content
+        ?.sectionListRenderer
+        ?.contents
+        ?: contents
+            ?.twoColumnBrowseResultsRenderer
+            ?.secondaryContents
+            ?.sectionListRenderer
+            ?.contents
+
+    return itemsPageFromMusicShelRendererOrGridRenderer(
+        musicShelfRenderer = sectionContents?.firstNotNullOfOrNull { it.musicShelfRenderer },
+        gridRenderer = sectionContents?.firstNotNullOfOrNull { it.gridRenderer },
+        fromMusicResponsiveListItemRenderer = fromMusicResponsiveListItemRenderer,
+        fromMusicTwoRowItemRenderer = fromMusicTwoRowItemRenderer,
+    )
+}
+
+internal fun <T : Innertube.Item> ContinuationResponse.toItemsPage(
+    fromMusicResponsiveListItemRenderer: (MusicResponsiveListItemRenderer) -> T? = { null },
+    fromMusicTwoRowItemRenderer: (MusicTwoRowItemRenderer) -> T? = { null },
+): Innertube.ItemsPage<T>? {
+    val musicShelfRenderer = continuationContents?.musicShelfContinuation
+        ?: onResponseReceivedActions
+            ?.flatMap { it.appendContinuationItemsAction?.continuationItems ?: emptyList() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { continuationItems ->
+                MusicShelfRenderer(
+                    bottomEndpoint = null,
+                    contents = continuationItems,
+                    continuations = null,
+                    title = null,
+                )
+            }
+
+    return itemsPageFromMusicShelRendererOrGridRenderer(
+        musicShelfRenderer = musicShelfRenderer,
         gridRenderer = null,
         fromMusicResponsiveListItemRenderer = fromMusicResponsiveListItemRenderer,
         fromMusicTwoRowItemRenderer = fromMusicTwoRowItemRenderer,
@@ -70,11 +102,7 @@ private fun <T : Innertube.Item> itemsPageFromMusicShelRendererOrGridRenderer(
 ): Innertube.ItemsPage<T>? {
     return if (musicShelfRenderer != null) {
         Innertube.ItemsPage(
-            continuation = musicShelfRenderer
-                .continuations
-                ?.firstOrNull()
-                ?.nextContinuationData
-                ?.continuation,
+            continuation = musicShelfRenderer.continuationToken,
             items = musicShelfRenderer
                 .contents
                 ?.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)

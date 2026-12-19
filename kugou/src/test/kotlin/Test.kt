@@ -200,4 +200,79 @@ class Test {
         assertEquals(1, keywordCalls)
         assertEquals("[00:10.00]Actual lyric line", result?.getOrNull()?.value)
     }
+
+    @Test
+    fun `KuGou lyrics checks up to 3 candidates per hash and keyword when earlier candidates fail or are blank`() = runBlocking {
+        val attemptedIds = mutableListOf<Long>()
+
+        val resultFromHash = KuGou.lyrics(
+            artist = "Artist",
+            title = "Song",
+            duration = 200L,
+            searchSongFn = { listOf(SearchSongResponse.Data.Info(duration = 200L, hash = "HASH_1")) },
+            searchLyricsByHashFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 10L, accessKey = "k10"),
+                    SearchLyricsResponse.Candidate(id = 11L, accessKey = "k11"),
+                    SearchLyricsResponse.Candidate(id = 12L, accessKey = "k12"),
+                    SearchLyricsResponse.Candidate(id = 13L, accessKey = "k13"),
+                )
+            },
+            searchLyricsByKeywordFn = { emptyList() },
+            downloadLyricsFn = { id, _ ->
+                attemptedIds.add(id)
+                when (id) {
+                    10L -> throw IOException("transient candidate 0 error")
+                    11L -> KuGou.Lyrics("[ti:Song]\n[00:01.00]Written by: Credit Only")
+                    12L -> KuGou.Lyrics("[00:12.00]Third candidate wins")
+                    else -> KuGou.Lyrics("[00:15.00]Fourth should not be tried")
+                }
+            },
+        )
+        assertEquals(listOf(10L, 11L, 12L), attemptedIds)
+        assertEquals("[00:12.00]Third candidate wins", resultFromHash?.getOrNull()?.value)
+
+        // When hash has 4 bad candidates, only 3 are tried before falling back to keyword (up to 3 there too)
+        val fallbackAttemptedIds = mutableListOf<Long>()
+        val resultFromKeyword = KuGou.lyrics(
+            artist = "Artist",
+            title = "Song",
+            duration = 200L,
+            searchSongFn = { listOf(SearchSongResponse.Data.Info(duration = 200L, hash = "HASH_2")) },
+            searchLyricsByHashFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 1L, accessKey = "k1"),
+                    SearchLyricsResponse.Candidate(id = 2L, accessKey = "k2"),
+                    SearchLyricsResponse.Candidate(id = 3L, accessKey = "k3"),
+                    SearchLyricsResponse.Candidate(id = 4L, accessKey = "k4"),
+                )
+            },
+            searchLyricsByKeywordFn = {
+                listOf(
+                    SearchLyricsResponse.Candidate(id = 20L, accessKey = "k20"),
+                    SearchLyricsResponse.Candidate(id = 21L, accessKey = "k21"),
+                )
+            },
+            downloadLyricsFn = { id, _ ->
+                fallbackAttemptedIds.add(id)
+                when (id) {
+                    21L -> KuGou.Lyrics("[00:20.00]Keyword second candidate")
+                    else -> null
+                }
+            },
+        )
+        assertEquals(listOf(1L, 2L, 3L, 20L, 21L), fallbackAttemptedIds)
+        assertEquals("[00:20.00]Keyword second candidate", resultFromKeyword?.getOrNull()?.value)
+    }
+
+    @Test
+    fun `KuGou keyword strips feat and ft case-insensitively`() {
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (feat. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (Feat. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (FEAT. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (ft. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (FT. Guest)"))
+        assertEquals("Artist、Guest - Track", KuGou.keyword("Artist", "Track (Ft Guest)"))
+        assertEquals("Artist、A、B - Track (Live)", KuGou.keyword("Artist", "Track (Feat. A & B) (Live)"))
+    }
 }

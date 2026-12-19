@@ -496,11 +496,17 @@ object Innertube {
         val name: String?,
         val endpoint: T?
     ) {
-        @Suppress("UNCHECKED_CAST")
-        constructor(run: Runs.Run) : this(
-            name = run.text,
-            endpoint = run.navigationEndpoint?.endpoint as T?
-        )
+        companion object {
+            inline fun <reified E : NavigationEndpoint.Endpoint> from(run: Runs.Run): Info<E> =
+                Info(
+                    name = run.text,
+                    endpoint = run.navigationEndpoint?.endpoint as? E
+                )
+
+            fun fromBrowse(run: Runs.Run): Info<NavigationEndpoint.Endpoint.Browse> = from(run)
+
+            fun fromWatch(run: Runs.Run): Info<NavigationEndpoint.Endpoint.Watch> = from(run)
+        }
     }
 
     @JvmInline

@@ -71,8 +71,8 @@ data class PlayerResponse(
 
         @Serializable
         data class AdaptiveFormat(
-            val itag: Int,
-            val mimeType: String,
+            val itag: Int = 0,
+            val mimeType: String = "",
             val bitrate: Long? = null,
             val averageBitrate: Long? = null,
             val contentLength: Long? = null,

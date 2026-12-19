@@ -10,7 +10,7 @@ fun Innertube.AlbumItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inner
             .title
             ?.runs
             ?.firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         authors = null,
         year = renderer
             .subtitle
@@ -29,7 +29,7 @@ fun Innertube.ArtistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inne
             .title
             ?.runs
             ?.firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         subscribersCountText = renderer
             .subtitle
             ?.runs
@@ -47,12 +47,12 @@ fun Innertube.PlaylistItem.Companion.from(renderer: MusicTwoRowItemRenderer): In
             .title
             ?.runs
             ?.firstOrNull()
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         channel = renderer
             .subtitle
             ?.runs
             ?.getOrNull(2)
-            ?.let(Innertube::Info),
+            ?.let(Innertube.Info.Companion::fromBrowse),
         songCount = renderer
             .subtitle
             ?.runs

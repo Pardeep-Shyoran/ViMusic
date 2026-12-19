@@ -14,6 +14,41 @@ private const val PLAYER_FIELD_MASK =
 suspend fun Innertube.player(
     body: PlayerBody,
     skipClients: Set<String> = emptySet(),
+): Result<PlayerResponse>? = player(
+    body = body,
+    skipClients = skipClients,
+    getVisitorDataFn = { isWebRemix, forceRefresh ->
+        if (isWebRemix) getVisitorData(forceRefresh) else getYoutubeVisitorData(forceRefresh)
+    },
+    invalidateVisitorDataFn = { isWebRemix ->
+        if (isWebRemix) invalidateVisitorData() else invalidateYoutubeVisitorData()
+    },
+    postPlayerFn = { endpoint, requestBody, effectiveContext, queryParams, extraHeaders, omitMusicOrigin ->
+        post(
+            pathOrUrl = endpoint,
+            body = requestBody,
+            context = effectiveContext,
+            mask = PLAYER_FIELD_MASK,
+            queryParams = queryParams,
+            extraHeaders = extraHeaders,
+            omitMusicOrigin = omitMusicOrigin,
+        )
+    },
+)
+
+internal suspend fun Innertube.player(
+    body: PlayerBody,
+    skipClients: Set<String> = emptySet(),
+    getVisitorDataFn: suspend (isWebRemix: Boolean, forceRefresh: Boolean) -> String?,
+    invalidateVisitorDataFn: (isWebRemix: Boolean) -> Unit,
+    postPlayerFn: suspend (
+        endpoint: String,
+        body: PlayerBody,
+        context: Context,
+        queryParams: Map<String, String>,
+        extraHeaders: Map<String, String>,
+        omitMusicOrigin: Boolean,
+    ) -> PlayerResponse,
 ): Result<PlayerResponse>? = runCatchingNonCancellable {
     require(body.videoId.isNotBlank()) { "videoId must not be blank" }
 
@@ -46,14 +81,10 @@ suspend fun Innertube.player(
     for (baseContext in orderedCandidates) {
         val clientName = baseContext.client.clientName
         val isWebRemix = clientName == Context.DefaultWeb.client.clientName
-        val isIos = clientName == Context.DefaultIOS.client.clientName
         val usesWebPlayer = clientName == Context.DefaultWeb.client.clientName ||
             clientName == Context.DefaultAgeRestrictionBypass.client.clientName
 
-        val visitorData = if (isWebRemix) getVisitorData() else getYoutubeVisitorData()
-        val effectiveContext = baseContext.withVisitorData(visitorData)
         val endpoint = if (isWebRemix) player else youtubePlayer
-
         val signatureTimestamp = if (
             usesWebPlayer &&
             body.playbackContext?.contentPlaybackContext?.signatureTimestamp == null
@@ -62,87 +93,98 @@ suspend fun Innertube.player(
         } else {
             null
         }
-
-        val requestBody = body
-            .withSignatureTimestampIfMissing(signatureTimestamp)
-            .copy(
-                context = effectiveContext,
-                cpn = cpn,
-                contentCheckOk = true,
-                racyCheckOk = true,
-            )
-
         val queryParams = buildPlayerQueryParams(
             clientName = clientName,
             videoId = body.videoId,
             cpn = cpn,
         )
-        val extraHeaders = buildPlayerHeaders(effectiveContext)
 
-        val attempt = runCatchingNonCancellable {
-            post<PlayerBody, PlayerResponse>(
-                pathOrUrl = endpoint,
-                body = requestBody,
-                context = effectiveContext,
-                mask = PLAYER_FIELD_MASK,
-                queryParams = queryParams,
-                extraHeaders = extraHeaders,
-                omitMusicOrigin = !isWebRemix,
-            )
-        }
+        var visitorData = getVisitorDataFn(isWebRemix, false)
+        for (attemptNumber in 0..1) {
+            val effectiveContext = baseContext.withVisitorData(visitorData)
+            val requestBody = body
+                .withSignatureTimestampIfMissing(signatureTimestamp)
+                .copy(
+                    context = effectiveContext,
+                    cpn = cpn,
+                    contentCheckOk = true,
+                    racyCheckOk = true,
+                )
+            val extraHeaders = buildPlayerHeaders(effectiveContext)
 
-        val rawResponse = attempt?.getOrNull()
-        if (rawResponse == null) {
-            lastError = attempt?.exceptionOrNull() ?: lastError
-            continue
-        }
+            val attempt = runCatchingNonCancellable {
+                postPlayerFn(
+                    endpoint,
+                    requestBody,
+                    effectiveContext,
+                    queryParams,
+                    extraHeaders,
+                    !isWebRemix,
+                )
+            }
 
-        val response = rawResponse
-            .withClientAudioMetadata(effectiveContext.isMusicClient)
-            .resolveCipheredFormatsIfNeeded()
+            val rawResponse = attempt?.getOrNull()
+            if (rawResponse == null) {
+                lastError = attempt?.exceptionOrNull() ?: lastError
+                break
+            }
 
-        if (response.playerConfig?.audioConfig != null) {
-            lastPlayerConfig = response.playerConfig
-        }
+            val response = rawResponse
+                .withClientAudioMetadata(effectiveContext.isMusicClient)
+                .resolveCipheredFormatsIfNeeded()
 
-        val status = response.playabilityStatus?.status
-        val videoIdMatches = response.videoDetails?.videoId == body.videoId
-        val hasPlayableStream = status == "OK" &&
-            videoIdMatches &&
-            response.streamingData?.highestQualityFormat?.url != null
+            if (response.playerConfig?.audioConfig != null) {
+                lastPlayerConfig = response.playerConfig
+            }
 
-        if (hasPlayableStream) {
-            return@runCatchingNonCancellable response.copy(
-                playerConfig = resolveFallbackPlayerConfig(response.playerConfig, lastPlayerConfig),
-                resolvedUserAgent = effectiveContext.client.userAgent,
-                resolvedClientName = effectiveContext.client.clientName,
-            )
-        }
+            val status = response.playabilityStatus?.status
+            val videoIdMatches = response.videoDetails?.videoId == body.videoId
+            val hasPlayableStream = status == "OK" &&
+                videoIdMatches &&
+                response.streamingData?.highestQualityFormat?.url != null
 
-        if (status == "LOGIN_REQUIRED") {
-            if (isWebRemix) invalidateVisitorData() else invalidateYoutubeVisitorData()
-        }
-
-        if (status != null && status != "OK") {
-            val currentErrorStatus = playabilityErrorResponse?.playabilityStatus?.status
-            if (playabilityErrorResponse == null ||
-                (currentErrorStatus !in SPECIFIC_PLAYABILITY_STATUSES && status in SPECIFIC_PLAYABILITY_STATUSES)
-            ) {
-                playabilityErrorResponse = response.copy(
+            if (hasPlayableStream) {
+                return@runCatchingNonCancellable response.copy(
                     playerConfig = resolveFallbackPlayerConfig(response.playerConfig, lastPlayerConfig),
                     resolvedUserAgent = effectiveContext.client.userAgent,
                     resolvedClientName = effectiveContext.client.clientName,
                 )
             }
-        } else if (lastError == null) {
-            lastError = when {
-                status == "OK" && !videoIdMatches ->
-                    IllegalStateException("Mismatched videoId in player response for ${body.videoId}: ${response.videoDetails?.videoId}")
-                status == "OK" ->
-                    IllegalStateException("No playable audio stream in player response for ${body.videoId}")
-                else ->
-                    IllegalStateException("Missing playability status in player response for ${body.videoId}")
+
+            if (status != null && status != "OK") {
+                val currentErrorStatus = playabilityErrorResponse?.playabilityStatus?.status
+                if (playabilityErrorResponse == null ||
+                    (currentErrorStatus !in SPECIFIC_PLAYABILITY_STATUSES && status in SPECIFIC_PLAYABILITY_STATUSES)
+                ) {
+                    playabilityErrorResponse = response.copy(
+                        playerConfig = resolveFallbackPlayerConfig(response.playerConfig, lastPlayerConfig),
+                        resolvedUserAgent = effectiveContext.client.userAgent,
+                        resolvedClientName = effectiveContext.client.clientName,
+                    )
+                }
+            } else if (lastError == null) {
+                lastError = when {
+                    status == "OK" && !videoIdMatches ->
+                        IllegalStateException("Mismatched videoId in player response for ${body.videoId}: ${response.videoDetails?.videoId}")
+                    status == "OK" ->
+                        IllegalStateException("No playable audio stream in player response for ${body.videoId}")
+                    else ->
+                        IllegalStateException("Missing playability status in player response for ${body.videoId}")
+                }
             }
+
+            if (status == "LOGIN_REQUIRED") {
+                invalidateVisitorDataFn(isWebRemix)
+                if (attemptNumber == 0) {
+                    val refreshedVisitorData = getVisitorDataFn(isWebRemix, true)
+                    if (!refreshedVisitorData.isNullOrBlank() && refreshedVisitorData != visitorData) {
+                        visitorData = refreshedVisitorData
+                        continue
+                    }
+                }
+            }
+
+            break
         }
     }
 

@@ -42,6 +42,8 @@ object KuGou {
     private const val MAX_REDIRECTS = 10
     private val ALLOWED_REDIRECT_HOST_SUFFIXES = setOf("kugou.com")
 
+    private const val MAX_CANDIDATE_ATTEMPTS = 3
+    private val FEAT_REGEX = Regex("""\s*\((?:feat|ft)\.?\s+([^)]+)\)""", RegexOption.IGNORE_CASE)
     private val random = SecureRandom()
 
     @OptIn(ExperimentalSerializationApi::class)
@@ -183,14 +185,10 @@ object KuGou {
                         if (songDuration in (duration - tolerance)..(duration + tolerance) &&
                             attemptedHashes.add(hash)
                         ) {
-                            searchLyricsByHashFn(hash).firstOrNull()?.let { candidate ->
-                                val id = candidate.id ?: return@let
-                                val accessKey = candidate.accessKey?.takeIf { it.isNotBlank() } ?: return@let
-                                downloadLyricsFn(id, accessKey)
-                                    ?.normalize()
-                                    ?.takeIf { it.value.isNotBlank() }
-                                    ?.let { return@runCatching it }
-                            }
+                            tryCandidateLyrics(
+                                candidates = searchLyricsByHashFn(hash),
+                                downloadLyricsFn = downloadLyricsFn,
+                            )?.let { return@runCatching it }
                         }
                     }
 
@@ -198,17 +196,42 @@ object KuGou {
                 }
             }
 
-            searchLyricsByKeywordFn(keyword).firstOrNull()?.let { candidate ->
-                val id = candidate.id ?: return@let
-                val accessKey = candidate.accessKey?.takeIf { it.isNotBlank() } ?: return@let
-                downloadLyricsFn(id, accessKey)
-                    ?.normalize()
-                    ?.takeIf { it.value.isNotBlank() }
-                    ?.let { return@runCatching it }
-            }
+            tryCandidateLyrics(
+                candidates = searchLyricsByKeywordFn(keyword),
+                downloadLyricsFn = downloadLyricsFn,
+            )?.let { return@runCatching it }
 
             null
         }.recoverIfCancelled()
+    }
+
+    private suspend fun tryCandidateLyrics(
+        candidates: List<SearchLyricsResponse.Candidate>,
+        downloadLyricsFn: suspend (Long, String) -> Lyrics?,
+    ): Lyrics? {
+        val validCandidates = candidates
+            .asSequence()
+            .filter { it.id != null && !it.accessKey.isNullOrBlank() }
+            .take(MAX_CANDIDATE_ATTEMPTS)
+
+        for (candidate in validCandidates) {
+            val id = candidate.id ?: continue
+            val accessKey = candidate.accessKey?.takeIf { it.isNotBlank() } ?: continue
+            val normalized = try {
+                downloadLyricsFn(id, accessKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+                ?.normalize()
+                ?.takeIf { it.value.isNotBlank() }
+
+            if (normalized != null) {
+                return normalized
+            }
+        }
+        return null
     }
 
     @OptIn(ExperimentalEncodingApi::class)
@@ -360,29 +383,18 @@ object KuGou {
     }
 
     internal fun keyword(artist: String, title: String): String {
-        val (newTitle, featuring) = title.extract(" (feat. ", ')')
+        val featuring = FEAT_REGEX.findAll(title)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val newTitle = FEAT_REGEX.replace(title, "").trim()
 
-        val newArtist = (if (featuring.isEmpty()) artist else "$artist, $featuring")
+        val newArtist = (if (featuring.isEmpty()) artist else "$artist, ${featuring.joinToString(", ")}")
             .replace(", ", "、")
             .replace(" & ", "、")
             .replace(".", "")
 
         return "$newArtist - $newTitle"
-    }
-
-    private fun String.extract(startDelimiter: String, endDelimiter: Char): Pair<String, String> {
-        val startIndex = indexOf(startDelimiter)
-
-        if (startIndex == -1) return this to ""
-
-        val endIndex = indexOf(endDelimiter, startIndex)
-
-        if (endIndex == -1) return this to ""
-
-        return removeRange(
-            startIndex,
-            endIndex + 1
-        ) to substring(startIndex + startDelimiter.length, endIndex)
     }
 
     @JvmInline
