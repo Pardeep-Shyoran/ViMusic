@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.playlist
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -11,20 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.room.withTransaction
 import com.valentinilk.shimmer.shimmer
 import it.vfsfitvnm.compose.persist.persist
@@ -56,11 +62,14 @@ import it.vfsfitvnm.vimusic.ui.styling.Dimensions
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.asMediaItem
+import it.vfsfitvnm.vimusic.utils.center
 import it.vfsfitvnm.vimusic.utils.completed
 import it.vfsfitvnm.vimusic.utils.enqueue
 import it.vfsfitvnm.vimusic.utils.forcePlayAtIndex
 import it.vfsfitvnm.vimusic.utils.forcePlayFromBeginning
 import it.vfsfitvnm.vimusic.utils.isLandscape
+import it.vfsfitvnm.vimusic.utils.secondary
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,19 +80,30 @@ import kotlinx.coroutines.withContext
 fun PlaylistSongList(
     browseId: String,
 ) {
-    val (colorPalette) = LocalAppearance.current
+    val (colorPalette, typography) = LocalAppearance.current
     val binder = LocalPlayerServiceBinder.current
     val context = LocalContext.current
     val menuState = LocalMenuState.current
     val coroutineScope = rememberCoroutineScope()
 
     var playlistPage by persist<Innertube.PlaylistOrAlbumPage?>("playlist/$browseId/playlistPage")
+    var hasError by remember(browseId) { mutableStateOf(false) }
+    var retryCount by remember(browseId) { mutableStateOf(0) }
 
-    LaunchedEffect(browseId) {
-        if (playlistPage != null && playlistPage?.songsPage?.continuation == null) return@LaunchedEffect
+    LaunchedEffect(browseId, retryCount) {
+        if (playlistPage != null && playlistPage?.songsPage?.continuation == null) {
+            hasError = false
+            return@LaunchedEffect
+        }
 
-        playlistPage = withContext(Dispatchers.IO) {
+        hasError = false
+        val fetched = withContext(Dispatchers.IO) {
             Innertube.playlistPage(BrowseBody(browseId = browseId))?.completed()?.getOrNull()
+        }
+        if (fetched != null) {
+            playlistPage = fetched
+        } else {
+            hasError = true
         }
     }
 
@@ -124,13 +144,13 @@ fun PlaylistSongList(
     }
 
     val headerContent: @Composable () -> Unit = {
-        if (playlistPage == null) {
+        if (playlistPage == null && !hasError) {
             HeaderPlaceholder(
                 modifier = Modifier
                     .shimmer()
             )
         } else {
-            Header(title = playlistPage?.title ?: "Unknown") {
+            Header(title = playlistPage?.title ?: "Playlist") {
                 SecondaryTextButton(
                     text = "Enqueue",
                     enabled = playlistPage?.songsPage?.items?.isNotEmpty() == true,
@@ -149,6 +169,7 @@ fun PlaylistSongList(
                 HeaderIconButton(
                     icon = R.drawable.add,
                     color = colorPalette.text,
+                    enabled = playlistPage != null,
                     onClick = { isImportingPlaylist = true }
                 )
 
@@ -163,7 +184,11 @@ fun PlaylistSongList(
                                 putExtra(Intent.EXTRA_TEXT, url)
                             }
 
-                            context.startActivity(Intent.createChooser(sendIntent, null))
+                            try {
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            } catch (_: ActivityNotFoundException) {
+                                context.toast("Couldn't find an application to share")
+                            }
                         }
                     }
                 )
@@ -171,7 +196,10 @@ fun PlaylistSongList(
         }
     }
 
-    val thumbnailContent = adaptiveThumbnailContent(playlistPage == null, playlistPage?.thumbnail?.url)
+    val thumbnailContent = adaptiveThumbnailContent(
+        isLoading = playlistPage == null && !hasError,
+        url = playlistPage?.thumbnail?.url
+    )
 
     val lazyListState = rememberLazyListState()
 
@@ -191,7 +219,7 @@ fun PlaylistSongList(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         headerContent()
-                        if (!isLandscape) thumbnailContent()
+                        if (!isLandscape && !(playlistPage == null && hasError)) thumbnailContent()
                     }
                 }
 
@@ -220,7 +248,31 @@ fun PlaylistSongList(
                     )
                 }
 
-                if (playlistPage == null) {
+                if (playlistPage == null && hasError) {
+                    item(key = "error") {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 32.dp)
+                        ) {
+                            BasicText(
+                                text = "An error has occurred",
+                                style = typography.s.secondary.center,
+                                modifier = Modifier
+                                    .padding(bottom = 12.dp)
+                            )
+
+                            SecondaryTextButton(
+                                text = "Retry",
+                                onClick = {
+                                    hasError = false
+                                    retryCount++
+                                }
+                            )
+                        }
+                    }
+                } else if (playlistPage == null) {
                     item(key = "loading") {
                         ShimmerHost(
                             modifier = Modifier
@@ -230,6 +282,16 @@ fun PlaylistSongList(
                                 SongItemPlaceholder(thumbnailSizeDp = songThumbnailSizeDp)
                             }
                         }
+                    }
+                } else if (playlistPage?.songsPage?.items.isNullOrEmpty()) {
+                    item(key = "empty") {
+                        BasicText(
+                            text = "No songs found",
+                            style = typography.xs.secondary.center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 32.dp)
+                        )
                     }
                 }
             }

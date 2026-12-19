@@ -93,18 +93,37 @@ val Song.asMediaItem: MediaItem
         .build()
 
 fun String?.thumbnail(size: Int): String? {
+    if (this == null) return null
+
+    val normalized = when {
+        startsWith("//") -> "https:$this"
+        startsWith("http://", ignoreCase = true) -> "https://${substring(7)}"
+        else -> this
+    }
+
+    val queryIndex = normalized.indexOf('?')
+    val base = if (queryIndex >= 0) normalized.substring(0, queryIndex) else normalized
+    val query = if (queryIndex >= 0) normalized.substring(queryIndex) else ""
+
     return when {
-        this == null -> null
-        startsWith("https://lh3.googleusercontent.com") ||
-            startsWith("https://yt3.ggpht.com") ||
-            startsWith("https://yt3.googleusercontent.com") ->
-            "${substringBefore('=')}=w$size-h$size-l90-rj"
-        startsWith("https://i.ytimg.com/") ||
-            startsWith("https://i9.ytimg.com/") ->
-            substringBefore('?')
+        normalized.startsWith("https://lh3.googleusercontent.com/") ||
+            normalized.startsWith("https://yt3.ggpht.com/") ||
+            normalized.startsWith("https://yt3.googleusercontent.com/") -> {
+            val lastSlash = base.lastIndexOf('/')
+            if (lastSlash > "https://".length) {
+                val segment = base.substring(lastSlash + 1)
+                val resizedBase = "${base.substring(0, lastSlash + 1)}${segment.substringBefore('=')}=w$size-h$size-l90-rj"
+                "$resizedBase$query"
+            } else {
+                normalized
+            }
+        }
+        normalized.startsWith("https://i.ytimg.com/") ||
+            normalized.startsWith("https://i9.ytimg.com/") ->
+            base
                 .replace("/default.jpg", "/hqdefault.jpg")
                 .replace("/mqdefault.jpg", "/hqdefault.jpg")
-        else -> this
+        else -> normalized
     }
 }
 

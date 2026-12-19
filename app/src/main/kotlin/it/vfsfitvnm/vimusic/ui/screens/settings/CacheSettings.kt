@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -30,6 +31,10 @@ import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.utils.coilDiskCacheMaxSizeKey
 import it.vfsfitvnm.vimusic.utils.exoPlayerDiskCacheMaxSizeKey
 import it.vfsfitvnm.vimusic.utils.rememberPreference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 @kotlin.OptIn(ExperimentalCoilApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -49,6 +54,26 @@ fun CacheSettings() {
         ExoPlayerDiskCacheMaxSize.`2GB`
     )
 
+    val diskCache = remember(context) { SingletonImageLoader.get(context).diskCache }
+    val cache = binder?.cache
+
+    var diskCacheSize by remember(diskCache) { mutableLongStateOf(0L) }
+    var exoPlayerCacheSize by remember(cache) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(diskCache, coilDiskCacheMaxSize) {
+        while (isActive && diskCache != null) {
+            diskCacheSize = withContext(Dispatchers.IO) { diskCache.size }
+            delay(1000)
+        }
+    }
+
+    LaunchedEffect(cache, exoPlayerDiskCacheMaxSize) {
+        while (isActive && cache != null) {
+            exoPlayerCacheSize = withContext(Dispatchers.IO) { cache.cacheSpace }
+            delay(1000)
+        }
+    }
+
     Column(
         modifier = Modifier
             .background(colorPalette.background0)
@@ -64,11 +89,7 @@ fun CacheSettings() {
 
         SettingsDescription(text = "When the cache runs out of space, the resources that haven't been accessed for the longest time are cleared")
 
-        SingletonImageLoader.get(context).diskCache?.let { diskCache ->
-            val diskCacheSize = remember(diskCache) {
-                diskCache.size
-            }
-
+        diskCache?.let {
             SettingsGroupSpacer()
 
             SettingsEntryGroupText(title = "IMAGE CACHE")
@@ -89,24 +110,18 @@ fun CacheSettings() {
             )
         }
 
-        binder?.cache?.let { cache ->
-            val diskCacheSize by remember {
-                derivedStateOf {
-                    cache.cacheSpace
-                }
-            }
-
+        cache?.let {
             SettingsGroupSpacer()
 
             SettingsEntryGroupText(title = "SONG CACHE")
 
             SettingsDescription(
                 text = buildString {
-                    append(Formatter.formatShortFileSize(context, diskCacheSize))
+                    append(Formatter.formatShortFileSize(context, exoPlayerCacheSize))
                     append(" used")
                     when (val size = exoPlayerDiskCacheMaxSize) {
                         ExoPlayerDiskCacheMaxSize.Unlimited -> {}
-                        else -> append(" (${diskCacheSize * 100 / size.bytes}%)")
+                        else -> append(" (${exoPlayerCacheSize * 100 / size.bytes.coerceAtLeast(1)}%)")
                     }
                 }
             )

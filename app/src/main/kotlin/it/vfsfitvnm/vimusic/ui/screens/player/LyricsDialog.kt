@@ -274,10 +274,39 @@ fun LyricsDialog(
                     }
 
                     val text = state.text
+                    val parsedSentences = remember(text, state.isShowingSynchronizedLyrics) {
+                        if (state.isShowingSynchronizedLyrics && !text.isNullOrEmpty()) {
+                            KuGou.Lyrics(text).sentences
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    val hasValidSyncedSentences = remember(parsedSentences) {
+                        parsedSentences.any { it.second.isNotBlank() }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.isShowingSynchronizedLyrics &&
+                            !text.isNullOrEmpty() &&
+                            !hasValidSyncedSentences,
+                        enter = slideInVertically { -it },
+                        exit = slideOutVertically { -it },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        BasicText(
+                            text = "No valid LRC timestamps found; showing plain lyrics",
+                            style = typography.xs.center.medium.color(colorPalette.text),
+                            modifier = Modifier
+                                .background(colorPalette.background1.copy(alpha = 0.85f))
+                                .padding(all = 8.dp)
+                                .fillMaxWidth()
+                        )
+                    }
+
                     if (!text.isNullOrEmpty()) {
-                        if (state.isShowingSynchronizedLyrics) {
-                            val synchronizedLyrics = remember(text, player) {
-                                SynchronizedLyrics(KuGou.Lyrics(text).sentences) {
+                        if (state.isShowingSynchronizedLyrics && hasValidSyncedSentences) {
+                            val synchronizedLyrics = remember(parsedSentences, player) {
+                                SynchronizedLyrics(parsedSentences) {
                                     (player?.currentPosition ?: 0L) + 50
                                 }
                             }
@@ -389,7 +418,12 @@ fun LyricsDialog(
                                     .fillMaxSize()
                                     .verticalFadingEdge()
                                     .verticalScroll(rememberScrollState())
-                                    .padding(vertical = 32.dp, horizontal = 24.dp)
+                                    .padding(
+                                        top = if (state.isShowingSynchronizedLyrics && !hasValidSyncedSentences) 48.dp else 32.dp,
+                                        bottom = 32.dp,
+                                        start = 24.dp,
+                                        end = 24.dp
+                                    )
                             ) {
                                 BasicText(
                                     text = text,

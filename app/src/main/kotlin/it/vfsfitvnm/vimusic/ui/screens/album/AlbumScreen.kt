@@ -1,5 +1,6 @@
 package it.vfsfitvnm.vimusic.ui.screens.album
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -9,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -44,6 +46,7 @@ import it.vfsfitvnm.vimusic.ui.screens.searchresult.ItemsPage
 import it.vfsfitvnm.vimusic.ui.styling.LocalAppearance
 import it.vfsfitvnm.vimusic.ui.styling.px
 import it.vfsfitvnm.vimusic.utils.asMediaItem
+import it.vfsfitvnm.vimusic.utils.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
@@ -60,11 +63,17 @@ fun AlbumScreen(browseId: String) {
 
     var album by persist<Album?>("album/$browseId/album")
     var albumPage by persist<Innertube.PlaylistOrAlbumPage?>("album/$browseId/albumPage")
+    var hasError by remember(browseId) { mutableStateOf(false) }
+    var retryCount by remember(browseId) { mutableStateOf(0) }
+    var forceRefresh by remember(browseId) { mutableStateOf(false) }
 
     PersistMapCleanup(tagPrefix = "album/$browseId/")
 
-    LaunchedEffect(browseId) {
-        if (browseId.isBlank() || browseId == "null") return@LaunchedEffect
+    LaunchedEffect(browseId, retryCount) {
+        if (browseId.isBlank() || browseId == "null") {
+            hasError = true
+            return@LaunchedEffect
+        }
 
         Database
             .album(browseId)
@@ -72,11 +81,14 @@ fun AlbumScreen(browseId: String) {
             .collect { (currentAlbum, tabIndex) ->
                 album = currentAlbum
 
-                if (albumPage == null && (currentAlbum?.timestamp == null || tabIndex == 1)) {
+                if (albumPage == null && (currentAlbum?.timestamp == null || tabIndex == 1 || forceRefresh)) {
+                    forceRefresh = false
+                    hasError = false
                     val fetchedPage = withContext(Dispatchers.IO) {
                         Innertube.albumPage(BrowseBody(browseId = browseId))?.getOrNull()
                     }
-                    if (fetchedPage != null) {
+                    val fetchedSongs = fetchedPage?.songsPage?.items
+                    if (fetchedPage != null && !fetchedSongs.isNullOrEmpty()) {
                         albumPage = fetchedPage
                         withContext(queueDispatcher) {
                             Database.internal.withTransaction {
@@ -94,21 +106,21 @@ fun AlbumScreen(browseId: String) {
                                         timestamp = System.currentTimeMillis(),
                                         bookmarkedAt = currentAlbum?.bookmarkedAt ?: album?.bookmarkedAt
                                     ),
-                                    fetchedPage
-                                        .songsPage
-                                        ?.items
-                                        ?.map(Innertube.SongItem::asMediaItem)
-                                        ?.onEach(Database::insert)
-                                        ?.mapIndexed { position, mediaItem ->
+                                    fetchedSongs
+                                        .map(Innertube.SongItem::asMediaItem)
+                                        .onEach(Database::insert)
+                                        .mapIndexed { position, mediaItem ->
                                             SongAlbumMap(
                                                 songId = mediaItem.mediaId,
                                                 albumId = browseId,
                                                 position = position
                                             )
-                                        } ?: emptyList()
+                                        }
                                 )
                             }
                         }
+                    } else {
+                        hasError = true
                     }
                 }
             }
@@ -120,7 +132,7 @@ fun AlbumScreen(browseId: String) {
         host {
             val headerContent: @Composable (textButton: (@Composable () -> Unit)?) -> Unit =
                 { textButton ->
-                    if (album?.timestamp == null) {
+                    if (album?.timestamp == null && !hasError) {
                         HeaderPlaceholder(
                             modifier = Modifier
                                 .shimmer()
@@ -129,7 +141,7 @@ fun AlbumScreen(browseId: String) {
                         val (colorPalette) = LocalAppearance.current
                         val context = LocalContext.current
 
-                        Header(title = album?.title ?: "Unknown") {
+                        Header(title = album?.title ?: "Album") {
                             textButton?.invoke()
 
                             Spacer(
@@ -144,6 +156,7 @@ fun AlbumScreen(browseId: String) {
                                     R.drawable.bookmark
                                 },
                                 color = colorPalette.accent,
+                                enabled = album != null,
                                 onClick = {
                                     val bookmarkedAt =
                                         if (album?.bookmarkedAt == null) System.currentTimeMillis() else null
@@ -160,19 +173,23 @@ fun AlbumScreen(browseId: String) {
                                 icon = R.drawable.share_social,
                                 color = colorPalette.text,
                                 onClick = {
-                                    album?.shareUrl?.let { url ->
+                                    (album?.shareUrl ?: "https://music.youtube.com/browse/$browseId").let { url ->
                                         val sendIntent = Intent().apply {
                                             action = Intent.ACTION_SEND
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, url)
                                         }
 
-                                        context.startActivity(
-                                            Intent.createChooser(
-                                                sendIntent,
-                                                null
+                                        try {
+                                            context.startActivity(
+                                                Intent.createChooser(
+                                                    sendIntent,
+                                                    null
+                                                )
                                             )
-                                        )
+                                        } catch (_: ActivityNotFoundException) {
+                                            context.toast("Couldn't find an application to share")
+                                        }
                                     }
                                 }
                             )
@@ -181,7 +198,7 @@ fun AlbumScreen(browseId: String) {
                 }
 
             val thumbnailContent =
-                adaptiveThumbnailContent(album?.timestamp == null, album?.thumbnailUrl)
+                adaptiveThumbnailContent(album?.timestamp == null && !hasError, album?.thumbnailUrl)
 
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
@@ -199,6 +216,12 @@ fun AlbumScreen(browseId: String) {
                             browseId = browseId,
                             headerContent = headerContent,
                             thumbnailContent = thumbnailContent,
+                            hasError = hasError,
+                            onRetry = {
+                                hasError = false
+                                forceRefresh = true
+                                retryCount++
+                            }
                         )
 
                         1 -> {
@@ -211,15 +234,21 @@ fun AlbumScreen(browseId: String) {
                                 initialPlaceholderCount = 1,
                                 continuationPlaceholderCount = 1,
                                 emptyItemsText = "This album doesn't have any alternative version",
-                                itemsPageProvider = albumPage?.let {
+                                itemsPageProvider = albumPage?.let { page ->
                                     ({
                                         Result.success(
                                             Innertube.ItemsPage(
-                                                items = albumPage?.otherVersions,
+                                                items = page.otherVersions,
                                                 continuation = null
                                             )
                                         )
                                     })
+                                },
+                                hasParentError = hasError,
+                                onRetryParent = {
+                                    hasError = false
+                                    forceRefresh = true
+                                    retryCount++
                                 },
                                 itemContent = { album ->
                                     AlbumItem(
