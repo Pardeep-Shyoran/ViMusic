@@ -22,6 +22,8 @@ import com.pardeepshyoran.innertube.requests.buildPlayerQueryParams
 import com.pardeepshyoran.innertube.requests.extractAutomixEndpoint
 import com.pardeepshyoran.innertube.requests.extractPlaylistIdFromAlbumUrl
 import com.pardeepshyoran.innertube.requests.findTabBrowseId
+import com.pardeepshyoran.innertube.requests.isComplete
+import com.pardeepshyoran.innertube.requests.mergeMissingFrom
 import com.pardeepshyoran.innertube.requests.player
 import com.pardeepshyoran.innertube.requests.playlistBrowseFieldMask
 import com.pardeepshyoran.innertube.requests.playlistContinuationFieldMask
@@ -1576,6 +1578,147 @@ class Test {
         assertEquals(listOf("Top-Level Album"), relatedPage.albums?.map { it.info?.name })
         assertEquals(listOf("UC_TOP"), relatedPage.artists?.map { it.key })
         assertEquals(listOf("Top-Level Artist"), relatedPage.artists?.map { it.info?.name })
+    }
+
+    @Test
+    fun `relatedPage falls back to Other performances, aggregates multiple MORE FROM sections, and merges missing sections`() {
+        val relatedBrowseJson = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Other performances" }] }
+                          }
+                        },
+                        "contents": [${songItemJson("perf1", "Live Version", "Artist A")}]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Artist A" }] },
+                            "strapline": { "runs": [{ "text": "MORE FROM" }] }
+                          }
+                        },
+                        "contents": [
+                          ${twoRowAlbumJson("MPREb_A1", "Album A1", "2024")},
+                          ${twoRowAlbumJson("MPREb_SHARED", "Shared Collab", "2025")}
+                        ]
+                      }
+                    },
+                    {
+                      "musicCarouselShelfRenderer": {
+                        "header": {
+                          "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": "Artist B" }] },
+                            "strapline": { "runs": [{ "text": "More from" }] }
+                          }
+                        },
+                        "contents": [
+                          ${twoRowAlbumJson("MPREb_SHARED", "Shared Collab", "2025")},
+                          ${twoRowAlbumJson("MPREb_B1", "Album B1", "2023")}
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val primary = json.decodeFromString<BrowseResponse>(relatedBrowseJson).toRelatedPage()
+        assertEquals(listOf("perf1"), primary.songs?.map { it.key })
+        assertEquals(
+            listOf("MPREb_A1", "MPREb_SHARED", "MPREb_B1"),
+            primary.albums?.map { it.key }
+        )
+        assertNull(primary.playlists)
+        assertNull(primary.artists)
+        assertFalse(primary.isComplete())
+
+        val fallback = Innertube.RelatedPage(
+            songs = listOf(
+                Innertube.SongItem(
+                    info = Innertube.Info("Fallback Song", NavigationEndpoint.Endpoint.Watch(videoId = "fb_song")),
+                    authors = null,
+                    album = null,
+                    durationText = "3:00",
+                    thumbnail = null,
+                )
+            ),
+            playlists = listOf(
+                Innertube.PlaylistItem(
+                    info = Innertube.Info("Fallback Playlist", NavigationEndpoint.Endpoint.Browse(browseId = "VLPL_FB")),
+                    channel = Innertube.Info("YouTube Music", null),
+                    songCount = null,
+                    thumbnail = null,
+                )
+            ),
+            albums = listOf(
+                Innertube.AlbumItem(
+                    info = Innertube.Info("Fallback Album", NavigationEndpoint.Endpoint.Browse(browseId = "MPREb_FB")),
+                    authors = null,
+                    year = "2022",
+                    thumbnail = null,
+                )
+            ),
+            artists = listOf(
+                Innertube.ArtistItem(
+                    info = Innertube.Info("Fallback Artist", NavigationEndpoint.Endpoint.Browse(browseId = "UC_FB")),
+                    subscribersCountText = "1M subscribers",
+                    thumbnail = null,
+                )
+            ),
+        )
+
+        val merged = primary.mergeMissingFrom(fallback)
+        assertTrue(merged.isComplete())
+        assertEquals(listOf("perf1"), merged.songs?.map { it.key })
+        assertEquals(listOf("MPREb_A1", "MPREb_SHARED", "MPREb_B1"), merged.albums?.map { it.key })
+        assertEquals(listOf("VLPL_FB"), merged.playlists?.map { it.key })
+        assertEquals(listOf("UC_FB"), merged.artists?.map { it.key })
+    }
+
+    @Test
+    fun `PlaylistItem from MusicTwoRowItemRenderer parses song counts only and ignores view counts`() {
+        fun playlistRenderer(vararg subtitleParts: String): MusicTwoRowItemRenderer {
+            val runs = mutableListOf<Runs.Run>()
+            subtitleParts.forEachIndexed { idx, text ->
+                if (idx > 0) runs.add(Runs.Run(" • ", null))
+                runs.add(Runs.Run(text, null))
+            }
+            return MusicTwoRowItemRenderer(
+                navigationEndpoint = NavigationEndpoint(
+                    browseEndpoint = NavigationEndpoint.Endpoint.Browse(browseId = "VLPL_TEST")
+                ),
+                thumbnailRenderer = null,
+                title = Runs(listOf(Runs.Run("Test Playlist", null))),
+                subtitle = Runs(runs),
+            )
+        }
+
+        val withSongs = Innertube.PlaylistItem.from(playlistRenderer("Playlist", "Curator", "25 songs"))
+        assertEquals("Curator", withSongs?.channel?.name)
+        assertEquals(25, withSongs?.songCount)
+
+        val withTrackSingular = Innertube.PlaylistItem.from(playlistRenderer("Playlist", "Curator", "1 track"))
+        assertEquals(1, withTrackSingular?.songCount)
+
+        val withNumericViews = Innertube.PlaylistItem.from(playlistRenderer("Playlist", "Curator", "50 views"))
+        assertEquals("Curator", withNumericViews?.channel?.name)
+        assertNull(withNumericViews?.songCount)
+
+        val withKViews = Innertube.PlaylistItem.from(playlistRenderer("Playlist", "Curator", "1K views"))
+        assertNull(withKViews?.songCount)
+
+        val ytMusicPlaylist = Innertube.PlaylistItem.from(playlistRenderer("Playlist", "YouTube Music"))
+        assertEquals("YouTube Music", ytMusicPlaylist?.channel?.name)
+        assertNull(ytMusicPlaylist?.songCount)
     }
 
     @Ignore("Live network smoke test - run manually with internet access")

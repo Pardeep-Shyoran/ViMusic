@@ -43,6 +43,8 @@ import com.pardeepshyoran.compose.persist.persist
 import com.pardeepshyoran.innertube.Innertube
 import com.pardeepshyoran.innertube.models.NavigationEndpoint
 import com.pardeepshyoran.innertube.models.bodies.NextBody
+import com.pardeepshyoran.innertube.requests.isComplete
+import com.pardeepshyoran.innertube.requests.mergeMissingFrom
 import com.pardeepshyoran.innertube.requests.relatedPage
 import com.pardeepshyoran.vimusic.Database
 import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
@@ -76,6 +78,8 @@ import com.pardeepshyoran.vimusic.utils.isLandscape
 import com.pardeepshyoran.vimusic.utils.secondary
 import com.pardeepshyoran.vimusic.utils.semiBold
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
@@ -102,14 +106,46 @@ fun QuickPicks(
     }
 
     LaunchedEffect(retryCount) {
-        Database.trending().distinctUntilChanged().collect { song ->
-            if (relatedPageResult?.getOrNull()?.takeUnless(Innertube.RelatedPage::isEmpty) == null || trending?.id != song?.id) {
+        Database.trendingSongs(limit = 5).distinctUntilChanged().collect { songs ->
+            val primarySong = songs.firstOrNull()
+            if (relatedPageResult?.getOrNull()?.takeUnless(Innertube.RelatedPage::isEmpty) == null || trending?.id != primarySong?.id) {
                 relatedPageResult = null
                 relatedPageResult = withContext(Dispatchers.IO) {
-                    Innertube.relatedPage(NextBody(videoId = (song?.id ?: "J7p4bzqLvCw")))
+                    val candidateIds = (songs.map(Song::id) + DEFAULT_RELATED_SEED_VIDEO_ID)
+                        .filter(String::isNotBlank)
+                        .distinct()
+
+                    var merged: Innertube.RelatedPage? = null
+                    var lastFailure: Throwable? = null
+
+                    for (videoId in candidateIds) {
+                        currentCoroutineContext().ensureActive()
+                        val result = Innertube.relatedPage(NextBody(videoId = videoId)) ?: run {
+                            currentCoroutineContext().ensureActive()
+                            continue
+                        }
+                        result.onSuccess { page ->
+                            if (page != null && !page.isEmpty()) {
+                                merged = merged?.mergeMissingFrom(page) ?: page
+                            }
+                        }.onFailure { error ->
+                            lastFailure = error
+                        }
+
+                        if (merged?.isComplete() == true) {
+                            break
+                        }
+                    }
+
+                    val failure = lastFailure
+                    when {
+                        merged != null -> Result.success(merged)
+                        failure != null -> Result.failure(failure)
+                        else -> Result.success(null)
+                    }
                 }
             }
-            trending = song
+            trending = primarySong
         }
     }
 
@@ -330,9 +366,7 @@ fun QuickPicks(
                     BasicText(
                         text = "Playlists you might like",
                         style = typography.m.semiBold,
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 24.dp, bottom = 8.dp)
+                        modifier = sectionTextModifier
                     )
 
                     LazyRow(contentPadding = endPaddingValues) {
@@ -424,6 +458,8 @@ fun QuickPicks(
         )
     }
 }
+
+private const val DEFAULT_RELATED_SEED_VIDEO_ID = "J7p4bzqLvCw"
 
 private fun Innertube.RelatedPage.isEmpty(): Boolean =
     songs.isNullOrEmpty() &&

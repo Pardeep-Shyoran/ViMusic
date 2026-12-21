@@ -55,21 +55,28 @@ fun Innertube.ArtistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Inne
 }
 
 fun Innertube.PlaylistItem.Companion.from(renderer: MusicTwoRowItemRenderer): Innertube.PlaylistItem? {
+    val subtitleParts = renderer.subtitle?.splitBySeparator().orEmpty()
+    val channel = subtitleParts
+        .getOrNull(1)
+        ?.firstOrNull()
+        ?.let(Innertube.Info.Companion::fromBrowse)
+    val songCountText = subtitleParts
+        .getOrNull(2)
+        ?.firstOrNull()
+        ?.text
+    val songCount = songCountText
+        ?.takeIf {
+            it.contains("song", ignoreCase = true) ||
+                it.contains("track", ignoreCase = true)
+        }
+        ?.split(' ')
+        ?.firstOrNull()
+        ?.toIntOrNull()
+
     return Innertube.PlaylistItem(
         info = resolveBrowseInfo(renderer),
-        channel = renderer
-            .subtitle
-            ?.runs
-            ?.getOrNull(2)
-            ?.let(Innertube.Info.Companion::fromBrowse),
-        songCount = renderer
-            .subtitle
-            ?.runs
-            ?.getOrNull(4)
-            ?.text
-            ?.split(' ')
-            ?.firstOrNull()
-            ?.toIntOrNull(),
+        channel = channel,
+        songCount = songCount,
         thumbnail = renderer
             .thumbnailRenderer
             ?.maxResolutionOrNull()

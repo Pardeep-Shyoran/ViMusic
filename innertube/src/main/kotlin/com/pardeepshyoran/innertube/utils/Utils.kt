@@ -40,6 +40,17 @@ internal fun SectionListRenderer.findSectionByStrapline(text: String): SectionLi
     }
 }
 
+internal fun SectionListRenderer.findSectionsByStrapline(text: String): List<SectionListRenderer.Content> {
+    return contents?.filter { content ->
+        content
+            .musicCarouselShelfRenderer
+            ?.header
+            ?.musicCarouselShelfBasicHeaderRenderer
+            ?.strapline
+            .matchesHeaderText(text)
+    }.orEmpty()
+}
+
 internal inline fun <R> runCatchingNonCancellable(block: () -> R): Result<R>? {
     val result = runCatching(block)
     return when (result.exceptionOrNull()) {

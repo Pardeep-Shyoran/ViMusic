@@ -6,8 +6,8 @@ import com.pardeepshyoran.innertube.models.MusicCarouselShelfRenderer
 import com.pardeepshyoran.innertube.models.NextResponse
 import com.pardeepshyoran.innertube.models.bodies.BrowseBody
 import com.pardeepshyoran.innertube.models.bodies.NextBody
-import com.pardeepshyoran.innertube.utils.findSectionByStrapline
 import com.pardeepshyoran.innertube.utils.findSectionByTitle
+import com.pardeepshyoran.innertube.utils.findSectionsByStrapline
 import com.pardeepshyoran.innertube.utils.from
 import com.pardeepshyoran.innertube.utils.runCatchingNonCancellable
 
@@ -65,13 +65,29 @@ internal fun NextResponse.findTabBrowseId(
 internal fun BrowseResponse.toRelatedPage(): Innertube.RelatedPage {
     val sectionListRenderer = contents?.sectionListRenderer
 
+    val songs = (sectionListRenderer
+        ?.findSectionByTitle("You might also like")
+        ?.takeIf { !it.musicCarouselShelfRenderer?.contents.isNullOrEmpty() }
+        ?: sectionListRenderer?.findSectionByTitle("Other performances"))
+        ?.musicCarouselShelfRenderer
+        ?.contents
+        ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicResponsiveListItemRenderer)
+        ?.mapNotNull(Innertube.SongItem::from)
+
+    val albums = sectionListRenderer
+        ?.findSectionsByStrapline("MORE FROM")
+        ?.flatMap { section ->
+            section.musicCarouselShelfRenderer
+                ?.contents
+                ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
+                ?.mapNotNull(Innertube.AlbumItem::from)
+                .orEmpty()
+        }
+        ?.distinctBy(Innertube.Item::key)
+        ?.takeIf { it.isNotEmpty() }
+
     return Innertube.RelatedPage(
-        songs = sectionListRenderer
-            ?.findSectionByTitle("You might also like")
-            ?.musicCarouselShelfRenderer
-            ?.contents
-            ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicResponsiveListItemRenderer)
-            ?.mapNotNull(Innertube.SongItem::from),
+        songs = songs,
         playlists = sectionListRenderer
             ?.findSectionByTitle("Recommended playlists")
             ?.musicCarouselShelfRenderer
@@ -79,12 +95,7 @@ internal fun BrowseResponse.toRelatedPage(): Innertube.RelatedPage {
             ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
             ?.mapNotNull(Innertube.PlaylistItem::from)
             ?.sortedByDescending { it.channel?.name == "YouTube Music" },
-        albums = sectionListRenderer
-            ?.findSectionByStrapline("MORE FROM")
-            ?.musicCarouselShelfRenderer
-            ?.contents
-            ?.mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
-            ?.mapNotNull(Innertube.AlbumItem::from),
+        albums = albums,
         artists = sectionListRenderer
             ?.findSectionByTitle("Similar artists")
             ?.musicCarouselShelfRenderer
@@ -93,3 +104,17 @@ internal fun BrowseResponse.toRelatedPage(): Innertube.RelatedPage {
             ?.mapNotNull(Innertube.ArtistItem::from),
     )
 }
+
+fun Innertube.RelatedPage.isComplete(): Boolean =
+    !songs.isNullOrEmpty() &&
+        !playlists.isNullOrEmpty() &&
+        !albums.isNullOrEmpty() &&
+        !artists.isNullOrEmpty()
+
+fun Innertube.RelatedPage.mergeMissingFrom(fallback: Innertube.RelatedPage): Innertube.RelatedPage =
+    Innertube.RelatedPage(
+        songs = songs?.takeIf { it.isNotEmpty() } ?: fallback.songs,
+        playlists = playlists?.takeIf { it.isNotEmpty() } ?: fallback.playlists,
+        albums = albums?.takeIf { it.isNotEmpty() } ?: fallback.albums,
+        artists = artists?.takeIf { it.isNotEmpty() } ?: fallback.artists,
+    )
