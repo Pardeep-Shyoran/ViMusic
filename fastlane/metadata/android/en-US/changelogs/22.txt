@@ -1,0 +1,4 @@
+* Redesigned full-screen lockscreen player and enabled it by default
+* Added modern 2-row controls, compact bottom bar, and in-place Queue overlay
+* Added swipe-up to unlock and swipe-down to dismiss gestures
+* Added in-app "Check for updates" in Settings -> About

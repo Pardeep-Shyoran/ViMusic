@@ -1,0 +1,5 @@
+* Upgraded Gradle/Kotlin/Compose/Media3/Room/OkHttp/Coil stack and compileSdk 37.1
+* Migrated playback to NewPipeExtractor + PoToken, OkHttp+Brotli, and optional HTTP/3 flavor
+* Migrated Android Auto to Media3 and hardened WebView, backup, redirect, and DB restore safety
+* Fixed playback retries, BotGuard WebView races, Room v24 schema migration, and UI/navigation crashes
+* Improved error UX across search, lyrics, albums, artists, and playlists

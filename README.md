@@ -62,11 +62,17 @@
 - In-app **Check for updates** in `Settings → About` (checks GitHub Releases for new versions, shows release notes, and links directly to the release/APK download)
 
 ### Build & Maintenance
-- Built with Java 17, Android 14 (`compileSdk = 34`, `targetSdk = 34`), Jetpack Compose `1.5.4`, and Media3 `1.4.1`
+- Built with Java 17, AGP `9.5.3`, Kotlin `2.5.0`, `compileSdk = 37.1`, `targetSdk = 36`, Jetpack Compose BOM `2026.12.00`, Media3 `1.11.1`, Room `2.8.5`, OkHttp `5.5.1`, and Coil `3.7.0`
 - Automated debug/release APK builds and GitHub Releases on `v*` tags via GitHub Actions
 
 ## What's New in Recent Updates
 
+- **v0.5.9 Stack Upgrade, HTTP/3 Flavor, Security & Stability Hardening**:
+  - Upgraded to AGP `9.5.3`, Kotlin `2.5.0`, `compileSdk = 37.1`, `targetSdk = 36`, Jetpack Compose BOM `2026.12.00`, Media3 `1.11.1`, Room `2.8.5`, OkHttp `5.5.1`, and Coil `3.7.0`
+  - Migrated playback to `NewPipeExtractor` + PoToken, OkHttp+Brotli, and an optional **HTTP/3** (`http3`) build flavor alongside `standard`
+  - Migrated Android Auto to Media3 and hardened WebView, backup, redirect validation, certificate filtering, and database restore safety
+  - Fixed playback retries, BotGuard WebView races, HTTP/3 redirects/cancellation, Room v24 schema migration, and UI/navigation crashes across player, queue, search, lyrics, albums, artists, and playlists
+  - Bumped app version to `v0.5.9` (`versionCode = 23`, `applicationId = it.vfsfitvnm.vimusic`)
 - **v0.5.8 Lockscreen Player Redesign, Swipe-Up Unlock & In-App Update Checker**:
   - Enabled the **Full-screen lockscreen player** by default (`fullScreenLockscreenPlayerKey = true`)
   - Removed the `"NOW PLAYING"` header, close (`X`) button, and `"Swipe to dismiss"` footer for a cleaner edge-to-edge card, and enlarged the song artwork thumbnail
