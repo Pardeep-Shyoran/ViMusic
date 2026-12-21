@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "it.vfsfitvnm.compose.persist"
+    namespace = "com.pardeepshyoran.compose.persist"
     compileSdk {
         version = release(37) {
             minorApiLevel = 1

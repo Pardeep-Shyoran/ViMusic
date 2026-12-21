@@ -1,8 +1,8 @@
 import com.sun.net.httpserver.HttpServer
-import it.vfsfitvnm.kugou.KuGou
-import it.vfsfitvnm.kugou.models.DownloadLyricsResponse
-import it.vfsfitvnm.kugou.models.SearchLyricsResponse
-import it.vfsfitvnm.kugou.models.SearchSongResponse
+import com.pardeepshyoran.kugou.KuGou
+import com.pardeepshyoran.kugou.models.DownloadLyricsResponse
+import com.pardeepshyoran.kugou.models.SearchLyricsResponse
+import com.pardeepshyoran.kugou.models.SearchSongResponse
 import java.io.IOException
 import java.net.InetSocketAddress
 import kotlinx.coroutines.runBlocking

@@ -66,7 +66,7 @@
 -dontwarn okio.**
 -dontwarn coil3.**
 -keep class * extends coil3.target.GenericViewTarget { *; }
--keep interface it.vfsfitvnm.vimusic.Database { *; }
+-keep interface com.pardeepshyoran.vimusic.Database { *; }
 
 # Strip verbose/debug/info logs in release builds
 -assumenosideeffects class android.util.Log {

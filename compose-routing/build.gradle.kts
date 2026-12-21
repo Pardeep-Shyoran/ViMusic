@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "it.vfsfitvnm.compose.routing"
+    namespace = "com.pardeepshyoran.compose.routing"
     compileSdk {
         version = release(37) {
             minorApiLevel = 1

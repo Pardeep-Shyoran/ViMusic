@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "it.vfsfitvnm.compose.reordering"
+    namespace = "com.pardeepshyoran.compose.reordering"
     compileSdk {
         version = release(37) {
             minorApiLevel = 1

@@ -15,7 +15,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "it.vfsfitvnm.vimusic"
+        applicationId = "com.pardeepshyoran.vimusic"
         minSdk = 24
         targetSdk = 36
         versionCode = 23
@@ -44,7 +44,7 @@ android {
         }
     }
 
-    namespace = "it.vfsfitvnm.vimusic"
+    namespace = "com.pardeepshyoran.vimusic"
 
     val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
     val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }

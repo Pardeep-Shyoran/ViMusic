@@ -75,7 +75,7 @@
   - Migrated playback to `NewPipeExtractor` + PoToken, OkHttp+Brotli, and an optional **HTTP/3** (`http3`) build flavor alongside `standard`
   - Migrated Android Auto to Media3 and hardened WebView, backup, redirect validation, certificate filtering, and database restore safety
   - Fixed playback retries, BotGuard WebView races, HTTP/3 redirects/cancellation, Room v24 schema migration, and UI/navigation crashes across player, queue, search, lyrics, albums, artists, and playlists
-  - Bumped app version to `v0.5.9` (`versionCode = 23`, `applicationId = it.vfsfitvnm.vimusic`)
+  - Bumped app version to `v0.5.9` (`versionCode = 23`, `applicationId = com.pardeepshyoran.vimusic`)
 - **v0.5.8 Lockscreen Player Redesign, Swipe-Up Unlock & In-App Update Checker**:
   - Enabled the **Full-screen lockscreen player** by default (`fullScreenLockscreenPlayerKey = true`)
   - Removed the `"NOW PLAYING"` header, close (`X`) button, and `"Swipe to dismiss"` footer for a cleaner edge-to-edge card, and enlarged the song artwork thumbnail
