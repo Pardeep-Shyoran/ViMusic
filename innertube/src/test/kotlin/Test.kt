@@ -1246,8 +1246,18 @@ class Test {
 
     @Test
     fun `SearchPage and ItemsPage match non-edge musicShelfRenderer and extract continuationItemRenderer`() {
-        assertTrue(searchPageFieldMask.contains("continuationItemRenderer"))
-        assertTrue(searchContinuationFieldMask.contains("continuationItemRenderer"))
+        assertFalse(searchPageFieldMask.contains("continuationItemRenderer"))
+        assertTrue(
+            searchPageFieldMask.contains(
+                "musicShelfRenderer(continuations,contents.${Innertube.musicResponsiveListItemRendererMask})"
+            )
+        )
+        assertFalse(searchContinuationFieldMask.contains("continuationItemRenderer"))
+        assertTrue(
+            searchContinuationFieldMask.contains(
+                "musicShelfContinuation(continuations,contents.${Innertube.musicResponsiveListItemRendererMask})"
+            )
+        )
 
         val searchJson = """
             {

@@ -9,10 +9,10 @@ import it.vfsfitvnm.innertube.models.bodies.SearchBody
 import it.vfsfitvnm.innertube.utils.runCatchingNonCancellable
 
 internal val searchPageFieldMask =
-    "contents.tabbedSearchResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents.musicShelfRenderer(continuations,contents(${Innertube.musicResponsiveListItemRendererMask},continuationItemRenderer))"
+    "contents.tabbedSearchResultsRenderer.tabs.tabRenderer.content.sectionListRenderer.contents.musicShelfRenderer(continuations,contents.${Innertube.musicResponsiveListItemRendererMask})"
 
 internal val searchContinuationFieldMask =
-    "continuationContents.musicShelfContinuation(continuations,contents(${Innertube.musicResponsiveListItemRendererMask},continuationItemRenderer))"
+    "continuationContents.musicShelfContinuation(continuations,contents.${Innertube.musicResponsiveListItemRendererMask})"
 
 suspend fun <T : Innertube.Item> Innertube.searchPage(
     body: SearchBody,
