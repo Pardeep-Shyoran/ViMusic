@@ -6,6 +6,9 @@
         <a href="https://github.com/Pardeep-Shyoran/ViMusic/releases/latest">
             <img src="https://img.shields.io/github/v/release/Pardeep-Shyoran/ViMusic?label=Latest%20Release" alt="Latest Release" />
         </a>
+        <a href="https://github.com/Pardeep-Shyoran/ViMusic/releases">
+            <img src="https://img.shields.io/github/downloads/Pardeep-Shyoran/ViMusic/total?label=Total%20Downloads" alt="Total Downloads" />
+        </a>
         <a href="https://github.com/Pardeep-Shyoran">
             <img src="https://img.shields.io/badge/Maintainer-%40Pardeep--Shyoran-blue" alt="Maintainer @Pardeep-Shyoran" />
         </a>
@@ -20,13 +23,13 @@
 ---
 
 <p align="center">
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/1.jpg" width="30%" />
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/2.jpg" width="30%" />
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/3.jpg" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="30%" />
 
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/4.jpg" width="30%" />
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/5.jpg" width="30%" />
-  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/6.jpg" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="30%" />
+  <img src="./fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="30%" />
 </p>
 
 <p align="center">
@@ -47,7 +50,7 @@
 - Expandable mini-player with optional previous-track button and horizontal swipe-to-dismiss
 
 ### Playback, Queue & Discovery
-- Stream music and videos from YouTube Music with `NewPipeExtractor` fallback resolution
+- Stream music and videos from YouTube Music with `NewPipeExtractor` + PoToken, OkHttp+Brotli, and an optional **HTTP/3** (`http3`) transport flavor
 - Quick Picks, related songs/albums/artists, and paginated playlists/albums
 - Offline audio chunk caching, background playback, skip silence, loudness normalization, sleep timer, and Android Auto support
 - In-player **Speed (`0.25x–2.50x`), Pitch (`0.50x–2.00x`, optional link-to-speed), and Volume Boost (`0%–200%`)** dialog with persisted settings and quick status badge
@@ -102,7 +105,9 @@
     alt="Get it on GitHub"
     height="80">](https://github.com/Pardeep-Shyoran/ViMusic/releases/latest)
 
-Universal release APKs for this fork are published under [GitHub Releases](https://github.com/Pardeep-Shyoran/ViMusic/releases/latest).
+Signed universal release APKs for this fork are published under [GitHub Releases](https://github.com/Pardeep-Shyoran/ViMusic/releases/latest):
+- **`app-standard-release.apk`** (~4.4 MB) — recommended default build using standard HTTP/1.1 & HTTP/2 via OkHttp+Brotli
+- **`app-http3-release.apk`** (~18.2 MB) — optional build with experimental HTTP/3 (`kathttp3`) transport support
 
 ## Acknowledgments
 - [**ViMusic (Upstream)**](https://github.com/vfsfitvnm/ViMusic): Original application and architecture created by `vfsfitvnm`.

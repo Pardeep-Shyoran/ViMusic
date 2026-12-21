@@ -1,2 +1,5 @@
 /build
 /release
+/http3
+/standard
+*.apk
