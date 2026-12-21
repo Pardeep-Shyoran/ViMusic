@@ -195,8 +195,8 @@ class DatabaseMigrationTest {
     @Test
     fun `DAO queries guard trending division by zero, allow nullable contentLength, and coalesce Format updates`() {
         val dbSourceFile = listOf(
-            java.io.File("src/main/kotlin/it/vfsfitvnm/vimusic/Database.kt"),
-            java.io.File("app/src/main/kotlin/it/vfsfitvnm/vimusic/Database.kt")
+            java.io.File("src/main/kotlin/com/pardeepshyoran/vimusic/Database.kt"),
+            java.io.File("app/src/main/kotlin/com/pardeepshyoran/vimusic/Database.kt")
         ).firstOrNull { it.exists() }
         assertNotNull("Expected Database.kt source file", dbSourceFile)
         val dbSource = dbSourceFile!!.readText()
