@@ -20,14 +20,14 @@ jobs:
           java-version: "21"
           distribution: "temurin"
           cache: gradle
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-37.1
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Accept Android SDK licenses & install SDK packages
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-37.1"
       - name: Run tests, lint & build Debug APKs
         run: ./gradlew :innertube:test :kugou:test :app:testStandardDebugUnitTest :app:testHttp3DebugUnitTest :app:assembleStandardDebug :app:assembleHttp3Debug :app:lintStandardDebug
       - name: Upload Debug APK
