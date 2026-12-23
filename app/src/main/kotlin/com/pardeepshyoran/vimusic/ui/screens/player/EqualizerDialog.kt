@@ -82,7 +82,7 @@ fun EqualizerDialog(
     }
 
     DisposableEffect(activeManager, ownsManager, audioSessionId) {
-        if (ownsManager) {
+        if (audioSessionId > 0 && (ownsManager || !activeManager.state.value.isAttachedToSession)) {
             activeManager.attach(audioSessionId)
         }
         onDispose {
@@ -95,6 +95,7 @@ fun EqualizerDialog(
     val eqState by activeManager.state.collectAsState()
     val pendingBandSteps = remember { mutableStateMapOf<Int, Long>() }
     var pendingBassBoostPercent by remember { mutableStateOf<Long?>(null) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
 
     val maxBandStep = EqualizerMath.stepCount(
         minLevelMb = eqState.minLevelMb,
@@ -108,7 +109,7 @@ fun EqualizerDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(weight = 1f, fill = false)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = !isDraggingSlider)
         ) {
             // Header + enable switch
             Row(
@@ -172,19 +173,73 @@ fun EqualizerDialog(
             }
 
             AnimatedVisibility(
-                visible = eqState.enabled && eqState.isEqualizerSupported && !eqState.isAttachedToSession,
+                visible = eqState.isEqualizerSupported && eqState.isAttachedToSession && !eqState.hasControl,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.alert_circle),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colorPalette.red),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    BasicText(
+                        text = "Another equalizer controls audio output. Disable it or use System EQ.",
+                        style = typography.xxs.medium.color(colorPalette.red)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = eqState.isEqualizerSupported && eqState.hasControl && eqState.lastError != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.alert_circle),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colorPalette.red),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    BasicText(
+                        text = eqState.lastError.orEmpty(),
+                        style = typography.xxs.medium.color(colorPalette.red)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = eqState.isEqualizerSupported && !eqState.isAttachedToSession,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 BasicText(
-                    text = "Settings are saved and will apply when playback starts",
+                    text = if (eqState.enabled) {
+                        "Settings are saved and will apply when playback starts"
+                    } else {
+                        "Start playback to attach the equalizer to the active audio session"
+                    },
                     style = typography.xxs.medium.secondary
                 )
             }
 
             // Controls container (dimmed when disabled)
             val controlsEnabled = eqState.enabled
+            val bandsEnabled = controlsEnabled && eqState.isEqualizerSupported && eqState.hasControl
+            val bassBoostEnabled = controlsEnabled && eqState.isBassBoostSupported && eqState.isBassBoostStrengthSupported
             val activeAccent = if (controlsEnabled) colorPalette.accent else colorPalette.textDisabled
+            val bandsAccent = if (bandsEnabled) colorPalette.accent else colorPalette.textDisabled
+            val bassBoostAccent = if (bassBoostEnabled) colorPalette.accent else colorPalette.textDisabled
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -272,7 +327,7 @@ fun EqualizerDialog(
                                 )
                                 BasicText(
                                     text = EqualizerMath.formatDbLabel(displayLevelMb),
-                                    style = typography.xxs.semiBold.color(activeAccent)
+                                    style = typography.xxs.semiBold.color(bandsAccent)
                                 )
                             }
 
@@ -281,16 +336,39 @@ fun EqualizerDialog(
                                 minimumValue = 0L,
                                 maximumValue = maxBandStep,
                                 onDragStart = { startStep ->
-                                    if (!controlsEnabled) return@SeekBar
-                                    pendingBandSteps[index] = startStep.coerceIn(0L, maxBandStep)
+                                    if (!bandsEnabled) return@SeekBar
+                                    isDraggingSlider = true
+                                    val clampedStep = startStep.coerceIn(0L, maxBandStep)
+                                    val previousStep = pendingBandSteps[index] ?: currentStep
+                                    pendingBandSteps[index] = clampedStep
+                                    if (clampedStep != previousStep) {
+                                        val level = EqualizerMath.fromStepIndex(
+                                            step = clampedStep,
+                                            minLevelMb = eqState.minLevelMb,
+                                            maxLevelMb = eqState.maxLevelMb,
+                                            stepMb = EqualizerMath.BAND_STEP_MB
+                                        )
+                                        activeManager.setBandLevel(index, level)
+                                    }
                                 },
                                 onDrag = { delta ->
-                                    if (!controlsEnabled) return@SeekBar
+                                    if (!bandsEnabled) return@SeekBar
                                     val base = pendingBandSteps[index] ?: currentStep
-                                    pendingBandSteps[index] = (base + delta).coerceIn(0L, maxBandStep)
+                                    val nextStep = (base + delta).coerceIn(0L, maxBandStep)
+                                    pendingBandSteps[index] = nextStep
+                                    if (nextStep != base) {
+                                        val level = EqualizerMath.fromStepIndex(
+                                            step = nextStep,
+                                            minLevelMb = eqState.minLevelMb,
+                                            maxLevelMb = eqState.maxLevelMb,
+                                            stepMb = EqualizerMath.BAND_STEP_MB
+                                        )
+                                        activeManager.setBandLevel(index, level)
+                                    }
                                 },
                                 onDragEnd = {
-                                    if (!controlsEnabled) return@SeekBar
+                                    isDraggingSlider = false
+                                    if (!bandsEnabled) return@SeekBar
                                     val finalStep = pendingBandSteps.remove(index) ?: return@SeekBar
                                     val finalLevelMb = EqualizerMath.fromStepIndex(
                                         step = finalStep,
@@ -300,9 +378,9 @@ fun EqualizerDialog(
                                     )
                                     activeManager.setBandLevel(index, finalLevelMb)
                                 },
-                                color = activeAccent,
+                                color = bandsAccent,
                                 backgroundColor = colorPalette.elevatedBackground2,
-                                scrubberColor = activeAccent,
+                                scrubberColor = bandsAccent,
                                 shape = RoundedCornerShape(8.dp),
                                 drawSteps = false,
                                 showDurationRow = false,
@@ -329,7 +407,7 @@ fun EqualizerDialog(
                         )
                         BasicText(
                             text = "${displayBoostPercent}%",
-                            style = typography.xs.semiBold.color(activeAccent)
+                            style = typography.xs.semiBold.color(bassBoostAccent)
                         )
                     }
 
@@ -338,29 +416,40 @@ fun EqualizerDialog(
                         minimumValue = BASS_BOOST_MIN_PERCENT,
                         maximumValue = BASS_BOOST_MAX_PERCENT,
                         onDragStart = { startPercent ->
-                            if (!controlsEnabled) return@SeekBar
-                            pendingBassBoostPercent = startPercent.coerceIn(
+                            if (!bassBoostEnabled) return@SeekBar
+                            isDraggingSlider = true
+                            val clamped = startPercent.coerceIn(
                                 BASS_BOOST_MIN_PERCENT,
                                 BASS_BOOST_MAX_PERCENT
                             )
+                            val previous = pendingBassBoostPercent ?: currentBoostPercent
+                            pendingBassBoostPercent = clamped
+                            if (clamped != previous) {
+                                activeManager.setBassBoostStrength((clamped * 10L).toInt())
+                            }
                         },
                         onDrag = { delta ->
-                            if (!controlsEnabled) return@SeekBar
+                            if (!bassBoostEnabled) return@SeekBar
                             val base = pendingBassBoostPercent ?: currentBoostPercent
-                            pendingBassBoostPercent = (base + delta).coerceIn(
+                            val nextPercent = (base + delta).coerceIn(
                                 BASS_BOOST_MIN_PERCENT,
                                 BASS_BOOST_MAX_PERCENT
                             )
+                            pendingBassBoostPercent = nextPercent
+                            if (nextPercent != base) {
+                                activeManager.setBassBoostStrength((nextPercent * 10L).toInt())
+                            }
                         },
                         onDragEnd = {
-                            if (!controlsEnabled) return@SeekBar
+                            isDraggingSlider = false
+                            if (!bassBoostEnabled) return@SeekBar
                             val finalPercent = pendingBassBoostPercent ?: return@SeekBar
                             pendingBassBoostPercent = null
                             activeManager.setBassBoostStrength((finalPercent * 10L).toInt())
                         },
-                        color = activeAccent,
+                        color = bassBoostAccent,
                         backgroundColor = colorPalette.elevatedBackground2,
-                        scrubberColor = activeAccent,
+                        scrubberColor = bassBoostAccent,
                         shape = RoundedCornerShape(8.dp),
                         drawSteps = false,
                         showDurationRow = false,
@@ -371,6 +460,11 @@ fun EqualizerDialog(
                     if (!eqState.isBassBoostSupported) {
                         BasicText(
                             text = "Bass boost is not supported on this device",
+                            style = typography.xxs.medium.secondary
+                        )
+                    } else if (!eqState.isBassBoostStrengthSupported) {
+                        BasicText(
+                            text = "Adjustable bass boost is not supported on this audio output",
                             style = typography.xxs.medium.secondary
                         )
                     }

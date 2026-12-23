@@ -321,6 +321,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         maybeRestorePlayerQueue()
         equalizerManager = InAppEqualizerManager(this)
+        equalizerManager.attach(player.audioSessionId)
         applyPlaybackParameters()
         maybeUpdateAudioEnhancement()
 
@@ -1196,9 +1197,12 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun sendOpenEqualizerIntent() {
+        if (::equalizerManager.isInitialized && equalizerManager.state.value.enabled) return
+        val sessionId = player.audioSessionId
+        if (sessionId <= 0) return
         sendBroadcast(
             Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
                 putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
             }
@@ -1206,9 +1210,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     private fun sendCloseEqualizerIntent() {
+        val sessionId = player.audioSessionId
+        if (sessionId <= 0) return
         sendBroadcast(
             Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
             }
         )
     }
@@ -1318,6 +1324,17 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 sharedPreferences.getBoolean(key, isPersistentQueueEnabled)
 
             volumeNormalizationKey, volumeBoostKey -> maybeUpdateAudioEnhancement()
+
+            InAppEqualizerManager.KEY_ENABLED -> {
+                val eqEnabled = sharedPreferences.getBoolean(key, false)
+                coroutineScope.launch(Dispatchers.Main) {
+                    if (eqEnabled) {
+                        sendCloseEqualizerIntent()
+                    } else if (player.isPlaying) {
+                        sendOpenEqualizerIntent()
+                    }
+                }
+            }
 
             playbackSpeedKey, playbackPitchKey -> applyPlaybackParameters()
 

@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
@@ -107,8 +108,13 @@ fun PlayerSettings() {
             onDismiss = { isShowingEqualizerDialog = false },
             equalizerManager = binder?.equalizerManager,
             onOpenSystemEqualizer = {
+                val sessionId = binder?.player?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                if (sessionId <= 0) {
+                    context.toast("Start playback before opening the system equalizer")
+                    return@EqualizerDialog
+                }
                 val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, binder?.player?.audioSessionId)
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
                     putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
                     putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
                 }

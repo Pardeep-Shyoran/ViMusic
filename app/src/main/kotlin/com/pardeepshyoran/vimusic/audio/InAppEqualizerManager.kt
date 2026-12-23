@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.util.Log
 import androidx.core.content.edit
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -13,6 +14,7 @@ import com.pardeepshyoran.vimusic.utils.preferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class InAppEqualizerState(
     val enabled: Boolean = false,
@@ -24,6 +26,9 @@ data class InAppEqualizerState(
     val bassBoostStrength: Int = EqualizerMath.DEFAULT_BASS_BOOST_STRENGTH,
     val isEqualizerSupported: Boolean = true,
     val isBassBoostSupported: Boolean = true,
+    val isBassBoostStrengthSupported: Boolean = true,
+    val hasControl: Boolean = true,
+    val lastError: String? = null,
     val isAttachedToSession: Boolean = false
 )
 
@@ -32,6 +37,7 @@ class InAppEqualizerManager(context: Context) {
     private val appContext: Context = context.applicationContext
     private val sharedPreferences: SharedPreferences = appContext.preferences
     private val lock = Any()
+    private val isPersisting = AtomicBoolean(false)
 
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
@@ -43,6 +49,7 @@ class InAppEqualizerManager(context: Context) {
 
     private val preferenceChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+            if (isPersisting.get()) return@OnSharedPreferenceChangeListener
             if (changedKey == null || changedKey.startsWith(PREF_PREFIX)) {
                 refreshFromPreferences()
             }
@@ -71,13 +78,22 @@ class InAppEqualizerManager(context: Context) {
 
             var eqSupported = true
             var bbSupported = true
+            var bbStrengthSupported = true
+            var hasControl = true
+            var attachError: String? = null
             var minLevelMb = _state.value.minLevelMb
             var maxLevelMb = _state.value.maxLevelMb
             var bandCount = _state.value.bandLevelsMb.size.coerceAtLeast(1)
             var centerFreqsHz = _state.value.bandCenterFreqsHz
 
             equalizer = try {
-                Equalizer(0, audioSessionId).also { eq ->
+                Equalizer(EFFECT_PRIORITY, audioSessionId).also { eq ->
+                    hasControl = try {
+                        eq.hasControl()
+                    } catch (e: RuntimeException) {
+                        Log.w(TAG, "Unable to query Equalizer control state", e)
+                        true
+                    }
                     val range = eq.bandLevelRange
                     if (range != null && range.size >= 2) {
                         val rangeMin = range[0].toInt()
@@ -95,27 +111,43 @@ class InAppEqualizerManager(context: Context) {
                             try {
                                 // Android Equalizer.getCenterFreq returns milliHertz.
                                 (eq.getCenterFreq(index.toShort()) / 1000).coerceAtLeast(0)
-                            } catch (_: RuntimeException) {
+                            } catch (e: RuntimeException) {
+                                Log.w(TAG, "Unable to read center freq for band $index", e)
                                 EqualizerMath.DEFAULT_BAND_CENTER_FREQS_HZ.getOrElse(index) { 0 }
                             }
                         }
                     }
                 }
-            } catch (_: UnsupportedOperationException) {
+            } catch (e: UnsupportedOperationException) {
+                Log.w(TAG, "Equalizer unsupported on session $audioSessionId", e)
                 eqSupported = false
+                attachError = "Equalizer is not supported on this output"
                 null
-            } catch (_: RuntimeException) {
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Failed to attach Equalizer on session $audioSessionId", e)
                 eqSupported = false
+                attachError = "Failed to initialize equalizer: ${e.message ?: e::class.java.simpleName}"
                 null
             }
 
             bassBoost = try {
-                BassBoost(0, audioSessionId)
-            } catch (_: UnsupportedOperationException) {
+                BassBoost(EFFECT_PRIORITY, audioSessionId).also { bb ->
+                    bbStrengthSupported = try {
+                        bb.strengthSupported
+                    } catch (e: RuntimeException) {
+                        Log.w(TAG, "Unable to query BassBoost.strengthSupported", e)
+                        false
+                    }
+                }
+            } catch (e: UnsupportedOperationException) {
+                Log.w(TAG, "BassBoost unsupported on session $audioSessionId", e)
                 bbSupported = false
+                bbStrengthSupported = false
                 null
-            } catch (_: RuntimeException) {
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Failed to attach BassBoost on session $audioSessionId", e)
                 bbSupported = false
+                bbStrengthSupported = false
                 null
             }
 
@@ -131,6 +163,9 @@ class InAppEqualizerManager(context: Context) {
                 maxLevelMb = maxLevelMb,
                 isEqualizerSupported = eqSupported,
                 isBassBoostSupported = bbSupported,
+                isBassBoostStrengthSupported = bbSupported && bbStrengthSupported,
+                hasControl = hasControl,
+                lastError = attachError,
                 isAttachedToSession = equalizer != null || bassBoost != null
             )
 
@@ -313,6 +348,14 @@ class InAppEqualizerManager(context: Context) {
         val current = _state.value
 
         equalizer?.let { eq ->
+            var errorMessage: String? = null
+            val hasControl = try {
+                eq.hasControl()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Unable to query Equalizer.hasControl()", e)
+                true
+            }
+
             try {
                 val bandCount = eq.numberOfBands.toInt().coerceAtLeast(0)
                 for (index in 0 until minOf(bandCount, current.bandLevelsMb.size)) {
@@ -321,13 +364,43 @@ class InAppEqualizerManager(context: Context) {
                         minLevelMb = current.minLevelMb,
                         maxLevelMb = current.maxLevelMb
                     ).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    eq.setBandLevel(index.toShort(), safeLevel.toShort())
+                    try {
+                        eq.setBandLevel(index.toShort(), safeLevel.toShort())
+                    } catch (e: RuntimeException) {
+                        Log.w(TAG, "Failed to set band $index level to $safeLevel mB", e)
+                        errorMessage = errorMessage ?: "Failed to apply equalizer band level"
+                    }
                 }
-                eq.enabled = current.enabled
-            } catch (_: UnsupportedOperationException) {
-                _state.value = _state.value.copy(isEqualizerSupported = false)
-            } catch (_: RuntimeException) {
+            } catch (e: UnsupportedOperationException) {
+                Log.w(TAG, "Equalizer bands unsupported", e)
+                _state.value = _state.value.copy(
+                    isEqualizerSupported = false,
+                    hasControl = hasControl,
+                    lastError = "Equalizer is not supported on this output"
+                )
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Failed to read Equalizer bands", e)
+                errorMessage = errorMessage ?: "Failed to apply equalizer settings"
             }
+
+            try {
+                eq.enabled = current.enabled
+            } catch (e: UnsupportedOperationException) {
+                Log.w(TAG, "Equalizer.enabled unsupported", e)
+                _state.value = _state.value.copy(
+                    isEqualizerSupported = false,
+                    hasControl = hasControl,
+                    lastError = "Equalizer is not supported on this output"
+                )
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Failed to set Equalizer.enabled=${current.enabled}", e)
+                errorMessage = errorMessage ?: "Failed to toggle equalizer"
+            }
+
+            _state.value = _state.value.copy(
+                hasControl = hasControl,
+                lastError = if (hasControl) errorMessage else "Another equalizer controls audio output"
+            )
         }
 
         applyBassBoostToEffectLocked(
@@ -339,6 +412,12 @@ class InAppEqualizerManager(context: Context) {
     private fun applyBandLevelToEffectLocked(bandIndex: Int, levelMb: Int) {
         val eq = equalizer ?: return
         val current = _state.value
+        val hasControl = try {
+            eq.hasControl()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Unable to query Equalizer.hasControl()", e)
+            true
+        }
         try {
             if (bandIndex in 0 until eq.numberOfBands.toInt()) {
                 val safeLevel = EqualizerMath.clampLevelMb(
@@ -349,9 +428,23 @@ class InAppEqualizerManager(context: Context) {
                 eq.setBandLevel(bandIndex.toShort(), safeLevel.toShort())
                 eq.enabled = current.enabled
             }
-        } catch (_: UnsupportedOperationException) {
-            _state.value = _state.value.copy(isEqualizerSupported = false)
-        } catch (_: RuntimeException) {
+            _state.value = _state.value.copy(
+                hasControl = hasControl,
+                lastError = if (hasControl) null else "Another equalizer controls audio output"
+            )
+        } catch (e: UnsupportedOperationException) {
+            Log.w(TAG, "Equalizer unsupported while updating band $bandIndex", e)
+            _state.value = _state.value.copy(
+                isEqualizerSupported = false,
+                hasControl = hasControl,
+                lastError = "Equalizer is not supported on this output"
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Failed to update Equalizer band $bandIndex", e)
+            _state.value = _state.value.copy(
+                hasControl = hasControl,
+                lastError = "Failed to apply equalizer band level"
+            )
         }
     }
 
@@ -359,13 +452,22 @@ class InAppEqualizerManager(context: Context) {
         val bb = bassBoost ?: return
         val clampedStrength = EqualizerMath.clampBassBoostStrength(strength)
         try {
-            if (bb.strengthSupported) {
+            val strengthSupported = bb.strengthSupported
+            if (strengthSupported) {
                 bb.setStrength(clampedStrength.toShort())
             }
             bb.enabled = enabled && clampedStrength > 0
-        } catch (_: UnsupportedOperationException) {
-            _state.value = _state.value.copy(isBassBoostSupported = false)
-        } catch (_: RuntimeException) {
+            if (_state.value.isBassBoostStrengthSupported != strengthSupported) {
+                _state.value = _state.value.copy(isBassBoostStrengthSupported = strengthSupported)
+            }
+        } catch (e: UnsupportedOperationException) {
+            Log.w(TAG, "BassBoost unsupported during apply", e)
+            _state.value = _state.value.copy(
+                isBassBoostSupported = false,
+                isBassBoostStrengthSupported = false
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Failed to apply BassBoost strength=$clampedStrength", e)
         }
     }
 
@@ -402,15 +504,22 @@ class InAppEqualizerManager(context: Context) {
     }
 
     private fun persistState(state: InAppEqualizerState) {
-        sharedPreferences.edit {
-            putBoolean(KEY_ENABLED, state.enabled)
-            putString(KEY_PRESET, state.preset.name)
-            putString(KEY_BAND_LEVELS, EqualizerMath.serializeBands(state.bandLevelsMb))
-            putInt(KEY_BASS_BOOST, EqualizerMath.clampBassBoostStrength(state.bassBoostStrength))
+        isPersisting.set(true)
+        try {
+            sharedPreferences.edit(commit = true) {
+                putBoolean(KEY_ENABLED, state.enabled)
+                putString(KEY_PRESET, state.preset.name)
+                putString(KEY_BAND_LEVELS, EqualizerMath.serializeBands(state.bandLevelsMb))
+                putInt(KEY_BASS_BOOST, EqualizerMath.clampBassBoostStrength(state.bassBoostStrength))
+            }
+        } finally {
+            isPersisting.set(false)
         }
     }
 
     companion object {
+        private const val TAG = "InAppEqualizerManager"
+        private const val EFFECT_PRIORITY = 1
         const val PREF_PREFIX = "in_app_eq_"
         const val KEY_ENABLED = "${PREF_PREFIX}enabled"
         const val KEY_PRESET = "${PREF_PREFIX}preset"
