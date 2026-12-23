@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.services.youtube.ItagItem
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 
@@ -17,7 +18,7 @@ class AudioQualitySelectionTest {
         averageBitrate: Int,
     ): AudioStream = AudioStream.Builder()
         .setId("test-$itag")
-        .setItag(itag)
+        .setItagItem(ItagItem.getItag(itag))
         .setContent("https://rr1---sn-test.googlevideo.com/videoplayback?itag=$itag", true)
         .setMediaFormat(format)
         .setAverageBitrate(averageBitrate)
