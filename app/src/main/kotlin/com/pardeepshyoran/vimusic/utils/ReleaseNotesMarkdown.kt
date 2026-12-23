@@ -175,7 +175,20 @@ internal fun parseInlineMarkdown(input: String): List<MarkdownInline> {
         if (c == '[') {
             val closeBracket = input.indexOf(']', i + 1)
             if (closeBracket > i + 1 && closeBracket + 1 < len && input[closeBracket + 1] == '(') {
-                val closeParen = input.indexOf(')', closeBracket + 2)
+                var depth = 0
+                var closeParen = -1
+                for (pos in closeBracket + 2 until len) {
+                    when (input[pos]) {
+                        '(' -> depth++
+                        ')' -> {
+                            if (depth == 0) {
+                                closeParen = pos
+                                break
+                            }
+                            depth--
+                        }
+                    }
+                }
                 if (closeParen > closeBracket + 2) {
                     val label = input.substring(i + 1, closeBracket)
                     val rawUrl = input.substring(closeBracket + 2, closeParen)
