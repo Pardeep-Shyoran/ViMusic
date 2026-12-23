@@ -45,14 +45,17 @@ import com.pardeepshyoran.vimusic.internal
 import com.pardeepshyoran.vimusic.models.Playlist
 import com.pardeepshyoran.vimusic.models.SongPlaylistMap
 import com.pardeepshyoran.vimusic.queueDispatcher
+import com.pardeepshyoran.vimusic.service.OfflineDownloadService
 import com.pardeepshyoran.vimusic.ui.components.LocalMenuState
 import com.pardeepshyoran.vimusic.ui.components.ShimmerHost
+import com.pardeepshyoran.vimusic.ui.components.themed.DownloadQualityDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
 import com.pardeepshyoran.vimusic.ui.components.themed.HeaderIconButton
 import com.pardeepshyoran.vimusic.ui.components.themed.HeaderPlaceholder
 import com.pardeepshyoran.vimusic.ui.components.themed.LayoutWithAdaptiveThumbnail
 import com.pardeepshyoran.vimusic.ui.components.themed.NonQueuedMediaItemMenu
+import com.pardeepshyoran.vimusic.ui.components.themed.PullToRefreshContainer
 import com.pardeepshyoran.vimusic.ui.components.themed.SecondaryTextButton
 import com.pardeepshyoran.vimusic.ui.components.themed.TextFieldDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.adaptiveThumbnailContent
@@ -89,22 +92,32 @@ fun PlaylistSongList(
     var playlistPage by persist<Innertube.PlaylistOrAlbumPage?>("playlist/$browseId/playlistPage")
     var hasError by remember(browseId) { mutableStateOf(false) }
     var retryCount by remember(browseId) { mutableStateOf(0) }
+    var forceRefresh by remember(browseId) { mutableStateOf(false) }
+    var isRefreshing by remember(browseId) { mutableStateOf(false) }
 
     LaunchedEffect(browseId, retryCount) {
-        if (playlistPage != null && playlistPage?.songsPage?.continuation == null) {
+        val isManualRefresh = isRefreshing
+        if (!forceRefresh && playlistPage != null && playlistPage?.songsPage?.continuation == null) {
             hasError = false
+            isRefreshing = false
             return@LaunchedEffect
         }
 
+        forceRefresh = false
         hasError = false
         val fetched = withContext(Dispatchers.IO) {
             Innertube.playlistPage(BrowseBody(browseId = browseId))?.completed()?.getOrNull()
         }
         if (fetched != null) {
             playlistPage = fetched
+        } else if (playlistPage != null) {
+            if (isManualRefresh) {
+                context.toast("Couldn't refresh")
+            }
         } else {
             hasError = true
         }
+        isRefreshing = false
     }
 
     val songThumbnailSizeDp = Dimensions.thumbnails.song
@@ -112,6 +125,27 @@ fun PlaylistSongList(
 
     var isImportingPlaylist by rememberSaveable {
         mutableStateOf(false)
+    }
+
+    var isChoosingDownloadQuality by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    if (isChoosingDownloadQuality) {
+        val itemsToDownload = playlistPage?.songsPage?.items.orEmpty()
+        DownloadQualityDialog(
+            title = "Download playlist",
+            subtitle = "${itemsToDownload.size} songs",
+            onDismiss = { isChoosingDownloadQuality = false },
+            onConfirm = { quality, codec ->
+                OfflineDownloadService.downloadSongs(
+                    context = context,
+                    mediaItems = itemsToDownload.map(Innertube.SongItem::asMediaItem),
+                    quality = quality,
+                    codec = codec,
+                )
+            }
+        )
     }
 
     if (isImportingPlaylist) {
@@ -167,15 +201,25 @@ fun PlaylistSongList(
                 )
 
                 HeaderIconButton(
+                    icon = R.drawable.download,
+                    color = colorPalette.text,
+                    enabled = playlistPage?.songsPage?.items?.isNotEmpty() == true,
+                    contentDescription = "Download playlist",
+                    onClick = { isChoosingDownloadQuality = true }
+                )
+
+                HeaderIconButton(
                     icon = R.drawable.add,
                     color = colorPalette.text,
                     enabled = playlistPage != null,
+                    contentDescription = "Import playlist",
                     onClick = { isImportingPlaylist = true }
                 )
 
                 HeaderIconButton(
                     icon = R.drawable.share_social,
                     color = colorPalette.text,
+                    contentDescription = "Share playlist",
                     onClick = {
                         (playlistPage?.url ?: "https://music.youtube.com/playlist?list=${browseId.removePrefix("VL")}").let { url ->
                             val sendIntent = Intent().apply {
@@ -204,6 +248,19 @@ fun PlaylistSongList(
     val lazyListState = rememberLazyListState()
 
     LayoutWithAdaptiveThumbnail(thumbnailContent = thumbnailContent) {
+        PullToRefreshContainer(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                isRefreshing = true
+                hasError = false
+                forceRefresh = true
+                retryCount++
+            },
+            indicatorPaddingTop = LocalPlayerAwareWindowInsets.current
+                .only(WindowInsetsSides.Top)
+                .asPaddingValues()
+                .calculateTopPadding()
+        ) {
         Box {
             LazyColumn(
                 state = lazyListState,
@@ -310,6 +367,7 @@ fun PlaylistSongList(
                     }
                 }
             )
+        }
         }
     }
 }

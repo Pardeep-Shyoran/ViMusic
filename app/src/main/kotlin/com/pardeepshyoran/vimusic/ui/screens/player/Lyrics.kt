@@ -5,11 +5,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,16 +32,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.pardeepshyoran.vimusic.ui.styling.rememberThemeRipple
 import androidx.media3.common.MediaMetadata
 import com.valentinilk.shimmer.shimmer
 import com.pardeepshyoran.kugou.KuGou
@@ -206,9 +206,11 @@ fun Lyrics(
 
                     if (player != null) {
                         val synchronizedLyrics = remember(parsedSentences, player) {
-                            SynchronizedLyrics(parsedSentences) {
-                                player.currentPosition + 50
-                            }
+                            SynchronizedLyrics(
+                                sentences = parsedSentences,
+                                offsetMsProvider = { state.offsetMs },
+                                positionProvider = { player.currentPosition + 50 }
+                            )
                         }
 
                         val lazyListState = rememberLazyListState(
@@ -216,12 +218,48 @@ fun Lyrics(
                             with(density) { size.roundToPx() } / 6
                         )
 
-                        LaunchedEffect(synchronizedLyrics) {
+                        var isUserDragging by remember { mutableStateOf(false) }
+                        var lastUserInteractionAt by remember { mutableStateOf(0L) }
+
+                        val nestedScrollConnection = remember {
+                            object : NestedScrollConnection {
+                                override fun onPreScroll(
+                                    available: Offset,
+                                    source: NestedScrollSource
+                                ): Offset {
+                                    if (source == NestedScrollSource.UserInput) {
+                                        lastUserInteractionAt = System.currentTimeMillis()
+                                    }
+                                    return Offset.Zero
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(lazyListState) {
+                            lazyListState.interactionSource.interactions.collect { interaction ->
+                                when (interaction) {
+                                    is DragInteraction.Start -> {
+                                        isUserDragging = true
+                                        lastUserInteractionAt = System.currentTimeMillis()
+                                    }
+                                    is DragInteraction.Stop,
+                                    is DragInteraction.Cancel -> {
+                                        isUserDragging = false
+                                        lastUserInteractionAt = System.currentTimeMillis()
+                                    }
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(synchronizedLyrics, state.offsetMs) {
                             val center = with(density) { size.roundToPx() } / 6
 
                             while (isActive) {
                                 delay(50)
-                                if (synchronizedLyrics.update()) {
+                                val indexChanged = synchronizedLyrics.update()
+                                val isUserScrollingRecently = isUserDragging ||
+                                    (System.currentTimeMillis() - lastUserInteractionAt < 2500L)
+                                if (indexChanged && !isUserScrollingRecently) {
                                     lazyListState.animateScrollToItem(
                                         synchronizedLyrics.index,
                                         center
@@ -232,10 +270,11 @@ fun Lyrics(
 
                         LazyColumn(
                             state = lazyListState,
-                            userScrollEnabled = false,
+                            userScrollEnabled = true,
                             contentPadding = PaddingValues(vertical = size / 2),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .nestedScroll(nestedScrollConnection)
                                 .verticalFadingEdge()
                         ) {
                             itemsIndexed(items = synchronizedLyrics.sentences) { index, sentence ->
@@ -252,10 +291,13 @@ fun Lyrics(
                                                 Modifier.clickable {
                                                     seekPositionForSentence(
                                                         synchronizedLyrics.sentences,
-                                                        index
+                                                        index,
+                                                        state.offsetMs
                                                     )?.let { pos ->
                                                         player.seekTo(pos)
                                                         synchronizedLyrics.update()
+                                                        isUserDragging = false
+                                                        lastUserInteractionAt = 0L
                                                     }
                                                 }
                                             } else {
@@ -313,6 +355,7 @@ fun Lyrics(
                     icon = R.drawable.expand,
                     color = DefaultDarkColorPalette.text,
                     onClick = onExpand,
+                    contentDescription = "Expand lyrics",
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(all = 12.dp)
@@ -320,74 +363,73 @@ fun Lyrics(
                 )
             }
 
-            Image(
-                painter = painterResource(R.drawable.ellipsis_horizontal),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(DefaultDarkColorPalette.text),
-                modifier = Modifier
-                    .padding(all = 4.dp)
-                    .clickable(
-                        indication = rememberThemeRipple(bounded = false),
-                        interactionSource = remember { MutableInteractionSource() },
-                        onClick = {
-                            menuState.display {
-                                Menu {
-                                    if (onExpand != null) {
-                                        MenuEntry(
-                                            icon = R.drawable.expand,
-                                            text = "Expand lyrics",
-                                            onClick = {
-                                                menuState.hide()
-                                                onExpand()
-                                            }
-                                        )
+            IconButton(
+                icon = R.drawable.ellipsis_horizontal,
+                color = DefaultDarkColorPalette.text,
+                contentDescription = "Lyrics options",
+                onClick = {
+                    menuState.display {
+                        Menu {
+                            if (onExpand != null) {
+                                MenuEntry(
+                                    icon = R.drawable.expand,
+                                    text = "Expand lyrics",
+                                    onClick = {
+                                        menuState.hide()
+                                        onExpand()
                                     }
-
-                                    MenuEntry(
-                                        icon = R.drawable.time,
-                                        text = "Show ${if (state.isShowingSynchronizedLyrics) "un" else ""}synchronized lyrics",
-                                        secondaryText = if (state.isShowingSynchronizedLyrics) null else "Provided by kugou.com",
-                                        onClick = {
-                                            menuState.hide()
-                                            state.isShowingSynchronizedLyrics =
-                                                !state.isShowingSynchronizedLyrics
-                                        }
-                                    )
-
-                                    MenuEntry(
-                                        icon = R.drawable.pencil,
-                                        text = "Edit lyrics",
-                                        onClick = {
-                                            menuState.hide()
-                                            isEditing = true
-                                        }
-                                    )
-
-                                    MenuEntry(
-                                        icon = R.drawable.search,
-                                        text = "Search lyrics online",
-                                        onClick = {
-                                            menuState.hide()
-                                            state.searchOnline(context)
-                                        }
-                                    )
-
-                                    MenuEntry(
-                                        icon = R.drawable.download,
-                                        text = "Fetch lyrics again",
-                                        enabled = !state.isLoading,
-                                        onClick = {
-                                            menuState.hide()
-                                            state.refetchLyrics()
-                                        }
-                                    )
-                                }
+                                )
                             }
+
+                            MenuEntry(
+                                icon = if (state.isShowingSynchronizedLyrics) R.drawable.subtitles_filled else R.drawable.subtitles,
+                                text = "Show ${if (state.isShowingSynchronizedLyrics) "un" else ""}synchronized lyrics",
+                                secondaryText = if (state.isShowingSynchronizedLyrics) {
+                                    state.syncedSourceLabel?.let { "Source: $it" }
+                                } else {
+                                    "LRCLIB / KuGou"
+                                },
+                                onClick = {
+                                    menuState.hide()
+                                    state.isShowingSynchronizedLyrics =
+                                        !state.isShowingSynchronizedLyrics
+                                }
+                            )
+
+                            MenuEntry(
+                                icon = R.drawable.pencil,
+                                text = "Edit lyrics",
+                                onClick = {
+                                    menuState.hide()
+                                    isEditing = true
+                                }
+                            )
+
+                            MenuEntry(
+                                icon = R.drawable.search,
+                                text = "Search lyrics online",
+                                onClick = {
+                                    menuState.hide()
+                                    state.searchOnline(context)
+                                }
+                            )
+
+                            MenuEntry(
+                                icon = R.drawable.refresh,
+                                text = "Fetch lyrics again",
+                                enabled = !state.isLoading,
+                                onClick = {
+                                    menuState.hide()
+                                    state.refetchLyrics()
+                                }
+                            )
                         }
-                    )
-                    .padding(all = 8.dp)
-                    .size(20.dp)
+                    }
+                },
+                modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .padding(all = 12.dp)
+                    .size(20.dp)
             )
         }
     }

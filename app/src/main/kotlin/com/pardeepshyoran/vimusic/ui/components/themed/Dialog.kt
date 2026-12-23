@@ -1,5 +1,7 @@
 package com.pardeepshyoran.vimusic.ui.components.themed
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +28,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,13 +42,20 @@ import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.utils.center
 import com.pardeepshyoran.vimusic.utils.drawCircle
 import com.pardeepshyoran.vimusic.utils.medium
@@ -208,6 +218,43 @@ fun ConfirmationDialog(
     }
 }
 
+@PublishedApi
+@Composable
+internal fun ApplyDialogWindowBlur() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val colorPalette = LocalAppearance.current.colorPalette
+    val glassEnabled = isGlassSurface
+    val blurRadiusPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+    val dimAmount = when {
+        colorPalette === PureBlackColorPalette -> 0.46f
+        colorPalette.isDark -> 0.38f
+        else -> 0.24f
+    }
+
+    DisposableEffect(window, glassEnabled, blurRadiusPx, dimAmount) {
+        val originalDimAmount = window.attributes.dimAmount
+        val attributes = WindowManager.LayoutParams().apply { copyFrom(window.attributes) }
+        if (glassEnabled) {
+            attributes.flags = attributes.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            attributes.blurBehindRadius = blurRadiusPx
+            attributes.dimAmount = dimAmount
+        } else {
+            attributes.flags = attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            attributes.blurBehindRadius = 0
+        }
+        window.attributes = attributes
+
+        onDispose {
+            val resetAttributes = WindowManager.LayoutParams().apply { copyFrom(window.attributes) }
+            resetAttributes.flags = resetAttributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            resetAttributes.blurBehindRadius = 0
+            resetAttributes.dimAmount = originalDimAmount
+            window.attributes = resetAttributes
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 inline fun DefaultDialog(
@@ -222,13 +269,16 @@ inline fun DefaultDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        ApplyDialogWindowBlur()
+
         Column(
             horizontalAlignment = horizontalAlignment,
             modifier = modifier
                 .padding(all = 48.dp)
-                .background(
-                    color = colorPalette.background1,
-                    shape = RoundedCornerShape(8.dp)
+                .glassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    elevation = GlassElevation.Elevated,
+                    solidColor = colorPalette.background1
                 )
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             content = content
@@ -249,10 +299,16 @@ inline fun <T> ValueSelectorDialog(
     val (colorPalette, typography) = LocalAppearance.current
 
     Dialog(onDismissRequest = onDismiss) {
+        ApplyDialogWindowBlur()
+
         Column(
             modifier = modifier
                 .padding(all = 48.dp)
-                .background(color = colorPalette.background1, shape = RoundedCornerShape(8.dp))
+                .glassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    elevation = GlassElevation.Elevated,
+                    solidColor = colorPalette.background1
+                )
                 .padding(vertical = 16.dp),
         ) {
             BasicText(

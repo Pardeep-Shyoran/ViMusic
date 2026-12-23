@@ -59,6 +59,7 @@ import com.pardeepshyoran.vimusic.service.VideoIdMismatchException
 import com.pardeepshyoran.vimusic.ui.modifiers.onSwipe
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.favoritesIcon
 import com.pardeepshyoran.vimusic.ui.styling.px
 import com.pardeepshyoran.vimusic.utils.DisposableListener
 import com.pardeepshyoran.vimusic.utils.currentWindow
@@ -430,7 +431,7 @@ fun Thumbnail(
             Image(
                 painter = painterResource(R.drawable.heart),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(colorPalette.accent),
+                colorFilter = ColorFilter.tint(colorPalette.favoritesIcon),
                 modifier = Modifier
                     .fillMaxSize(0.5f)
                     .aspectRatio(1f)

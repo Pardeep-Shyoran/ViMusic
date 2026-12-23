@@ -1,12 +1,12 @@
 package com.pardeepshyoran.vimusic.ui.screens.player
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,8 +43,11 @@ import com.pardeepshyoran.vimusic.ui.components.themed.DefaultDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.DialogTextButton
 import com.pardeepshyoran.vimusic.ui.components.themed.SecondaryTextButton
 import com.pardeepshyoran.vimusic.ui.components.themed.Switch
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.primaryButton
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_PITCH
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_SPEED
@@ -194,7 +197,8 @@ fun PlaybackSettingsDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     StepperButton(
-                        label = "-",
+                        icon = R.drawable.remove,
+                        contentDescription = "Decrease",
                         enabled = displaySpeed > MIN_PLAYBACK_SPEED + 0.001f,
                         onClick = { updateSpeed(displaySpeed - PLAYBACK_SPEED_STEP) }
                     )
@@ -228,7 +232,8 @@ fun PlaybackSettingsDialog(
                     )
 
                     StepperButton(
-                        label = "+",
+                        icon = R.drawable.add,
+                        contentDescription = "Increase",
                         enabled = displaySpeed < MAX_PLAYBACK_SPEED - 0.001f,
                         onClick = { updateSpeed(displaySpeed + PLAYBACK_SPEED_STEP) }
                     )
@@ -239,13 +244,15 @@ fun PlaybackSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val glassMode = isGlassSurface
                     SpeedPresets.forEach { preset ->
                         val isSelected = abs(displaySpeed - preset) < 0.001f
                         SecondaryTextButton(
                             text = formatPresetSpeed(preset),
                             onClick = { updateSpeed(preset) },
                             alternative = !isSelected,
-                            modifier = if (isSelected) {
+                            glassElevation = if (isSelected) GlassElevation.Accent else GlassElevation.Subtle,
+                            modifier = if (isSelected && !glassMode) {
                                 Modifier.border(
                                     width = 1.dp,
                                     color = colorPalette.accent,
@@ -282,7 +289,8 @@ fun PlaybackSettingsDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     StepperButton(
-                        label = "-",
+                        icon = R.drawable.remove,
+                        contentDescription = "Decrease",
                         enabled = displayPitch > MIN_PLAYBACK_PITCH + 0.001f,
                         onClick = { updatePitch(displayPitch - PLAYBACK_PITCH_STEP) }
                     )
@@ -316,7 +324,8 @@ fun PlaybackSettingsDialog(
                     )
 
                     StepperButton(
-                        label = "+",
+                        icon = R.drawable.add,
+                        contentDescription = "Increase",
                         enabled = displayPitch < MAX_PLAYBACK_PITCH - 0.001f,
                         onClick = { updatePitch(displayPitch + PLAYBACK_PITCH_STEP) }
                     )
@@ -378,7 +387,8 @@ fun PlaybackSettingsDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     StepperButton(
-                        label = "-",
+                        icon = R.drawable.remove,
+                        contentDescription = "Decrease",
                         enabled = displayBoostMb > MIN_VOLUME_BOOST_MB,
                         onClick = { updateBoostMb(displayBoostMb - VOLUME_BOOST_STEP_MB) }
                     )
@@ -412,7 +422,8 @@ fun PlaybackSettingsDialog(
                     )
 
                     StepperButton(
-                        label = "+",
+                        icon = R.drawable.add,
+                        contentDescription = "Increase",
                         enabled = displayBoostMb < MAX_VOLUME_BOOST_MB,
                         onClick = { updateBoostMb(displayBoostMb + VOLUME_BOOST_STEP_MB) }
                     )
@@ -432,7 +443,7 @@ fun PlaybackSettingsDialog(
                             painter = painterResource(R.drawable.alert_circle),
                             contentDescription = null,
                             colorFilter = ColorFilter.tint(colorPalette.red),
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         BasicText(
                             text = "High boost levels may cause audio clipping",
@@ -473,25 +484,31 @@ fun PlaybackSettingsDialog(
 
 @Composable
 private fun StepperButton(
-    label: String,
+    @DrawableRes icon: Int,
+    contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (colorPalette, typography) = LocalAppearance.current
+    val colorPalette = LocalAppearance.current.colorPalette
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .alpha(if (enabled) 1f else 0.4f)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .background(colorPalette.primaryButton)
             .size(32.dp)
+            .glassSurface(
+                shape = CircleShape,
+                elevation = GlassElevation.Subtle,
+                solidColor = colorPalette.primaryButton
+            )
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
-        BasicText(
-            text = label,
-            style = typography.xs.semiBold
+        Image(
+            painter = painterResource(icon),
+            contentDescription = contentDescription,
+            colorFilter = ColorFilter.tint(colorPalette.text),
+            modifier = Modifier.size(20.dp)
         )
     }
 }

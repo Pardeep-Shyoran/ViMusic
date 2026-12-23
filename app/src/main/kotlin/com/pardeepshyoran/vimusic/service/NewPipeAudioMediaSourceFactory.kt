@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
+import com.pardeepshyoran.vimusic.extractor.AudioStreamPreference
 import com.pardeepshyoran.vimusic.extractor.NewPipeAudioResult
 import com.pardeepshyoran.vimusic.extractor.NewPipeExtractorClient
 import com.pardeepshyoran.vimusic.extractor.extractYouTubeVideoId
@@ -39,8 +40,10 @@ internal fun isStreamFullyCached(cache: Cache, mediaId: String): Boolean {
 class NewPipeAudioMediaSourceFactory(
     context: Context,
     private val cache: Cache,
+    private val downloadCache: Cache? = null,
     upstreamHttpFactory: HttpDataSource.Factory = PlatformTransportFactory.createPlaybackHttpDataSourceFactory(context),
     private val isReadOnlyCache: () -> Boolean = { false },
+    private val audioStreamPreferenceProvider: () -> AudioStreamPreference = { AudioStreamPreference() },
     private val onStreamResolved: (mediaId: String, result: NewPipeAudioResult) -> Unit = { _, _ -> }
 ) : MediaSource.Factory {
     private val appContext = context.applicationContext
@@ -66,7 +69,8 @@ class NewPipeAudioMediaSourceFactory(
         } else {
             val normalizedId = extractYouTubeVideoId(mediaItem.mediaId) ?: mediaItem.mediaId
             val preloaded = synchronized(preloadedResultsLock) {
-                preloadedResults[normalizedId]?.takeIf { it.isFresh() }?.result
+                preloadedResults[audioStreamPreferenceProvider().cacheKey(normalizedId)]
+                    ?.takeIf { it.isFresh() }?.result
             }
             mediaItem.buildUpon()
                 .setUri(normalizedId)
@@ -95,15 +99,17 @@ class NewPipeAudioMediaSourceFactory(
 
     fun preloadAudioStream(videoId: String) {
         val normalizedId = extractYouTubeVideoId(videoId) ?: return
+        val preference = audioStreamPreferenceProvider()
+        val key = preference.cacheKey(normalizedId)
         synchronized(preloadedResultsLock) {
-            val existing = preloadedResults[normalizedId]
+            val existing = preloadedResults[key]
             if (existing != null && existing.isFresh()) return
         }
-        val result = NewPipeExtractorClient.preloadAudioStream(normalizedId) ?: return
+        val result = NewPipeExtractorClient.preloadAudioStream(normalizedId, preference) ?: return
         val canonicalId = extractYouTubeVideoId(result.streamInfo.id) ?: result.streamInfo.id
         if (canonicalId != normalizedId) return
         synchronized(preloadedResultsLock) {
-            preloadedResults[normalizedId] = PreloadedAudioResult(
+            preloadedResults[key] = PreloadedAudioResult(
                 result = result,
                 createdAtMs = System.currentTimeMillis()
             )
@@ -113,7 +119,13 @@ class NewPipeAudioMediaSourceFactory(
     fun invalidatePreloadedStream(videoId: String) {
         val normalizedId = extractYouTubeVideoId(videoId) ?: videoId
         synchronized(preloadedResultsLock) {
-            preloadedResults.remove(normalizedId)
+            preloadedResults.keys.removeAll { it == normalizedId || it.startsWith("$normalizedId:") }
+        }
+    }
+
+    fun clearPreloadedStreams() {
+        synchronized(preloadedResultsLock) {
+            preloadedResults.clear()
         }
     }
 
@@ -149,22 +161,37 @@ class NewPipeAudioMediaSourceFactory(
                 .build()
         }
 
-        return CacheDataSource.Factory()
+        val streamingCacheFactory = CacheDataSource.Factory()
             .setCache(cache.readOnlyWhen(isReadOnlyCache))
             .setUpstreamDataSourceFactory(resolvingUpstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        return if (downloadCache != null) {
+            CacheDataSource.Factory()
+                .setCache(downloadCache)
+                .setCacheWriteDataSinkFactory(null)
+                .setUpstreamDataSourceFactory(streamingCacheFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            streamingCacheFactory
+        }
     }
 
     private fun resolveAudioResult(mediaId: String): NewPipeAudioResult {
+        val preference = audioStreamPreferenceProvider()
+        val key = preference.cacheKey(mediaId)
         val preloaded = synchronized(preloadedResultsLock) {
-            preloadedResults.remove(mediaId)?.takeIf { it.isFresh() }?.result
+            preloadedResults.remove(key)?.takeIf { it.isFresh() }?.result
         }
-        return preloaded ?: resolveAudioResultUncached(mediaId)
+        return preloaded ?: resolveAudioResultUncached(mediaId, preference)
     }
 
-    private fun resolveAudioResultUncached(mediaId: String): NewPipeAudioResult {
+    private fun resolveAudioResultUncached(
+        mediaId: String,
+        preference: AudioStreamPreference
+    ): NewPipeAudioResult {
         val result = try {
-            NewPipeExtractorClient.resolveAudioStream(mediaId)
+            NewPipeExtractorClient.resolveAudioStream(mediaId, preference)
         } catch (error: IOException) {
             throw error
         } catch (error: ExtractionException) {

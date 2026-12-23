@@ -106,4 +106,30 @@ class SynchronizedLyricsTest {
         assertTrue(lyrics.update())
         assertEquals(0, lyrics.index)
     }
+
+    @Test
+    fun `offsetMs shifts lyrics lookup and seek round-trip accurately`() {
+        // Positive offset shifts lyrics earlier (shown sooner)
+        assertEquals(1, findLyricsIndex(sampleSentences, positionMs = 2000L, offsetMs = 500L))
+        assertEquals(2000L, seekPositionForSentence(sampleSentences, index = 1, offsetMs = 500L))
+
+        // Negative offset shifts lyrics later (shown later)
+        assertEquals(0, findLyricsIndex(sampleSentences, positionMs = 2500L, offsetMs = -500L))
+        assertEquals(3000L, seekPositionForSentence(sampleSentences, index = 1, offsetMs = -500L))
+
+        // Large positive offset clamps seek position to zero
+        assertEquals(0L, seekPositionForSentence(sampleSentences, index = 0, offsetMs = 5000L))
+
+        // Dynamic offset provider updates index cleanly
+        var offsetMs = 0L
+        val dynamic = SynchronizedLyrics(
+            sentences = sampleSentences,
+            offsetMsProvider = { offsetMs },
+            positionProvider = { 2100L }
+        )
+        assertEquals(0, dynamic.index)
+        offsetMs = 500L
+        assertTrue(dynamic.update())
+        assertEquals(1, dynamic.index)
+    }
 }

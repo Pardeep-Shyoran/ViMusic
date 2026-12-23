@@ -6,11 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import com.pardeepshyoran.compose.persist.PersistMapCleanup
 import com.pardeepshyoran.compose.persist.persistMap
 import com.pardeepshyoran.innertube.Innertube
@@ -33,16 +35,23 @@ import com.pardeepshyoran.vimusic.ui.items.PlaylistItem
 import com.pardeepshyoran.vimusic.ui.items.PlaylistItemPlaceholder
 import com.pardeepshyoran.vimusic.ui.items.SongItem
 import com.pardeepshyoran.vimusic.ui.items.SongItemPlaceholder
-import com.pardeepshyoran.vimusic.ui.items.VideoItem
-import com.pardeepshyoran.vimusic.ui.items.VideoItemPlaceholder
 import com.pardeepshyoran.vimusic.ui.screens.albumRoute
 import com.pardeepshyoran.vimusic.ui.screens.artistRoute
 import com.pardeepshyoran.vimusic.ui.screens.globalRoutes
 import com.pardeepshyoran.vimusic.ui.screens.playlistRoute
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.px
+import com.pardeepshyoran.vimusic.utils.SEARCH_RESULT_TABS_MIGRATED_KEY
+import com.pardeepshyoran.vimusic.utils.SEARCH_TAB_ALBUMS
+import com.pardeepshyoran.vimusic.utils.SEARCH_TAB_ARTISTS
+import com.pardeepshyoran.vimusic.utils.SEARCH_TAB_FEATURED
+import com.pardeepshyoran.vimusic.utils.SEARCH_TAB_PLAYLISTS
+import com.pardeepshyoran.vimusic.utils.SEARCH_TAB_SONGS
 import com.pardeepshyoran.vimusic.utils.asMediaItem
+import com.pardeepshyoran.vimusic.utils.clampSearchResultTabIndex
 import com.pardeepshyoran.vimusic.utils.forcePlay
+import com.pardeepshyoran.vimusic.utils.normalizeSearchResultTabIndex
+import com.pardeepshyoran.vimusic.utils.preferences
 import com.pardeepshyoran.vimusic.utils.rememberPreference
 import com.pardeepshyoran.vimusic.utils.searchResultScreenTabIndexKey
 
@@ -52,7 +61,23 @@ import com.pardeepshyoran.vimusic.utils.searchResultScreenTabIndexKey
 fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
     val context = LocalContext.current
     val saveableStateHolder = rememberSaveableStateHolder()
-    val (tabIndex, onTabIndexChanges) = rememberPreference(searchResultScreenTabIndexKey, 0)
+    remember(context) {
+        val preferences = context.preferences
+        if (!preferences.getBoolean(SEARCH_RESULT_TABS_MIGRATED_KEY, false)) {
+            val savedIndex = preferences.getInt(searchResultScreenTabIndexKey, SEARCH_TAB_SONGS)
+            val migratedIndex = normalizeSearchResultTabIndex(savedIndex)
+            preferences.edit {
+                putInt(searchResultScreenTabIndexKey, migratedIndex)
+                putBoolean(SEARCH_RESULT_TABS_MIGRATED_KEY, true)
+            }
+        }
+        true
+    }
+    val (savedTabIndex, onTabIndexChanges) = rememberPreference(
+        searchResultScreenTabIndexKey,
+        SEARCH_TAB_SONGS
+    )
+    val tabIndex = clampSearchResultTabIndex(savedTabIndex)
 
     PersistMapCleanup(tagPrefix = "searchResults/$query/")
 
@@ -79,21 +104,33 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
 
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
+                topIconContentDescription = "Back",
                 onTopIconButtonClick = pop,
                 tabIndex = tabIndex,
-                onTabChanged = onTabIndexChanges,
+                onTabChanged = { newTabIndex ->
+                    onTabIndexChanges(clampSearchResultTabIndex(newTabIndex))
+                },
+                activeIconFor = { index ->
+                    when (index) {
+                        SEARCH_TAB_SONGS -> R.drawable.musical_notes
+                        SEARCH_TAB_ALBUMS -> R.drawable.disc_filled
+                        SEARCH_TAB_ARTISTS -> R.drawable.person_filled
+                        SEARCH_TAB_PLAYLISTS -> R.drawable.playlist_filled
+                        SEARCH_TAB_FEATURED -> R.drawable.featured_playlist_filled
+                        else -> R.drawable.musical_notes
+                    }
+                },
                 tabColumnContent = { Item ->
-                    Item(0, "Songs", R.drawable.musical_notes)
-                    Item(1, "Albums", R.drawable.disc)
-                    Item(2, "Artists", R.drawable.person)
-                    Item(3, "Videos", R.drawable.film)
-                    Item(4, "Playlists", R.drawable.playlist)
-                    Item(5, "Featured", R.drawable.playlist)
+                    Item(SEARCH_TAB_SONGS, "Songs", R.drawable.musical_notes)
+                    Item(SEARCH_TAB_ALBUMS, "Albums", R.drawable.disc)
+                    Item(SEARCH_TAB_ARTISTS, "Artists", R.drawable.person)
+                    Item(SEARCH_TAB_PLAYLISTS, "Playlists", R.drawable.playlist)
+                    Item(SEARCH_TAB_FEATURED, "Featured", R.drawable.featured_playlist)
                 }
             ) { tabIndex ->
                 saveableStateHolder.SaveableStateProvider(tabIndex) {
                     when (tabIndex) {
-                        0 -> {
+                        SEARCH_TAB_SONGS -> {
                             val binder = LocalPlayerServiceBinder.current
                             val menuState = LocalMenuState.current
                             val thumbnailSizeDp = Dimensions.thumbnails.song
@@ -145,7 +182,7 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
                             )
                         }
 
-                        1 -> {
+                        SEARCH_TAB_ALBUMS -> {
                             val thumbnailSizeDp = 108.dp
                             val thumbnailSizePx = thumbnailSizeDp.px
 
@@ -182,7 +219,7 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
                             )
                         }
 
-                        2 -> {
+                        SEARCH_TAB_ARTISTS -> {
                             val thumbnailSizeDp = 64.dp
                             val thumbnailSizePx = thumbnailSizeDp.px
 
@@ -218,70 +255,15 @@ fun SearchResultScreen(query: String, onSearchAgain: () -> Unit) {
                             )
                         }
 
-                        3 -> {
-                            val binder = LocalPlayerServiceBinder.current
-                            val menuState = LocalMenuState.current
-                            val thumbnailHeightDp = 72.dp
-                            val thumbnailWidthDp = 128.dp
-
-                            ItemsPage(
-                                tag = "searchResults/$query/videos",
-                                itemsPageProvider = { continuation ->
-                                    if (continuation == null) {
-                                        Innertube.searchPage(
-                                            body = SearchBody(query = query, params = Innertube.SearchFilter.Video.value),
-                                            fromMusicShelfRendererContent = Innertube.VideoItem::from
-                                        )
-                                    } else {
-                                        Innertube.searchPage(
-                                            body = ContinuationBody(continuation = continuation),
-                                            fromMusicShelfRendererContent = Innertube.VideoItem::from
-                                        )
-                                    }
-                                },
-                                emptyItemsText = emptyItemsText,
-                                headerContent = headerContent,
-                                itemContent = { video ->
-                                    VideoItem(
-                                        video = video,
-                                        thumbnailWidthDp = thumbnailWidthDp,
-                                        thumbnailHeightDp = thumbnailHeightDp,
-                                        modifier = Modifier
-                                            .combinedClickable(
-                                                onLongClick = {
-                                                    menuState.display {
-                                                        NonQueuedMediaItemMenu(
-                                                            mediaItem = video.asMediaItem,
-                                                            onDismiss = menuState::hide
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    binder?.stopRadio()
-                                                    binder?.player?.forcePlay(video.asMediaItem)
-                                                    binder?.setupRadio(video.info?.endpoint)
-                                                }
-                                            )
-                                    )
-                                },
-                                itemPlaceholderContent = {
-                                    VideoItemPlaceholder(
-                                        thumbnailHeightDp = thumbnailHeightDp,
-                                        thumbnailWidthDp = thumbnailWidthDp
-                                    )
-                                }
-                            )
-                        }
-
-                        4, 5 -> {
+                        SEARCH_TAB_PLAYLISTS, SEARCH_TAB_FEATURED -> {
                             val thumbnailSizeDp = 108.dp
                             val thumbnailSizePx = thumbnailSizeDp.px
 
                             ItemsPage(
-                                tag = "searchResults/$query/${if (tabIndex == 4) "playlists" else "featured"}",
+                                tag = "searchResults/$query/${if (tabIndex == SEARCH_TAB_PLAYLISTS) "playlists" else "featured"}",
                                 itemsPageProvider = { continuation ->
                                     if (continuation == null) {
-                                        val filter = if (tabIndex == 4) {
+                                        val filter = if (tabIndex == SEARCH_TAB_PLAYLISTS) {
                                             Innertube.SearchFilter.CommunityPlaylist
                                         } else {
                                             Innertube.SearchFilter.FeaturedPlaylist

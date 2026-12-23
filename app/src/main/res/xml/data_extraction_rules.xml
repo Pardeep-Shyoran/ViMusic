@@ -9,6 +9,7 @@
         <exclude domain="root" path="cache/" />
         <exclude domain="root" path="code_cache/" />
         <exclude domain="file" path="coil/" />
+        <exclude domain="file" path="downloads/" />
         <exclude domain="file" path="exoplayer/" />
         <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
     </cloud-backup>
@@ -22,6 +23,7 @@
         <exclude domain="root" path="cache/" />
         <exclude domain="root" path="code_cache/" />
         <exclude domain="file" path="coil/" />
+        <exclude domain="file" path="downloads/" />
         <exclude domain="file" path="exoplayer/" />
         <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
     </device-transfer>

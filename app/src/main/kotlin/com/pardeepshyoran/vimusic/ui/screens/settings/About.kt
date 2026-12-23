@@ -34,20 +34,36 @@ import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.ui.components.themed.DefaultDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.DialogTextButton
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
+import com.pardeepshyoran.vimusic.ui.components.themed.MarkdownText
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.utils.medium
 import com.pardeepshyoran.vimusic.utils.secondary
 import com.pardeepshyoran.vimusic.utils.semiBold
 import com.pardeepshyoran.vimusic.utils.toast
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.brotli.BrotliInterceptor
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+private val updateHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .addInterceptor(BrotliInterceptor)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
 
 private const val LATEST_RELEASE_API_URL =
     "https://api.github.com/repos/Pardeep-Shyoran/ViMusic/releases/latest"
@@ -74,49 +90,70 @@ private data class GitHubRelease(
     val releaseUrl: String
 )
 
-private suspend fun fetchLatestRelease(): GitHubRelease = withContext(Dispatchers.IO) {
-    val connection = (URL(LATEST_RELEASE_API_URL).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        setRequestProperty("Accept", "application/vnd.github+json")
-        setRequestProperty("User-Agent", "ViMusic-Android")
-        connectTimeout = 10_000
-        readTimeout = 10_000
+private suspend fun fetchLatestRelease(): GitHubRelease {
+    val request = Request.Builder()
+        .url(LATEST_RELEASE_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "ViMusic-Android")
+        .get()
+        .build()
+
+    val responseText = suspendCancellableCoroutine<String> { continuation ->
+        val call = updateHttpClient.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!continuation.isCancelled) {
+                    continuation.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        if (!continuation.isCancelled) {
+                            continuation.resumeWithException(IOException("HTTP ${res.code}"))
+                        }
+                        return
+                    }
+                    try {
+                        val body = res.body.string()
+                        if (!continuation.isCancelled) {
+                            continuation.resume(body)
+                        }
+                    } catch (e: IOException) {
+                        if (!continuation.isCancelled) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+                }
+            }
+        })
     }
 
-    try {
-        val responseCode = connection.responseCode
-        if (responseCode !in 200..299) {
-            throw IOException("HTTP $responseCode")
-        }
-
-        val responseText = connection.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(responseText)
-
-        val tagName = if (json.isNull("tag_name")) "" else json.optString("tag_name").trim()
-        if (tagName.isEmpty()) {
-            throw IOException("Missing release version")
-        }
-
-        val normalizedVersion = tagName.removePrefix("v").removePrefix("V")
-        val name = (if (json.isNull("name")) "" else json.optString("name"))
-            .trim()
-            .ifEmpty { "v$normalizedVersion" }
-        val body = (if (json.isNull("body")) "" else json.optString("body"))
-            .trim()
-            .ifEmpty { "No release notes provided." }
-        val releaseUrl = validateGitHubReleaseUrl(
-            if (json.isNull("html_url")) null else json.optString("html_url")
-        )
-
-        GitHubRelease(
-            version = normalizedVersion,
-            name = name,
-            body = body,
-            releaseUrl = releaseUrl
-        )
-    } finally {
-        connection.disconnect()
+    val json = JSONObject(responseText)
+    val tagName = if (json.isNull("tag_name")) "" else json.optString("tag_name").trim()
+    if (tagName.isEmpty()) {
+        throw IOException("Missing release version")
     }
+
+    val normalizedVersion = tagName.removePrefix("v").removePrefix("V")
+    val name = (if (json.isNull("name")) "" else json.optString("name"))
+        .trim()
+        .ifEmpty { "v$normalizedVersion" }
+    val body = (if (json.isNull("body")) "" else json.optString("body"))
+        .trim()
+        .ifEmpty { "No release notes provided." }
+    val releaseUrl = validateGitHubReleaseUrl(
+        if (json.isNull("html_url")) null else json.optString("html_url")
+    )
+
+    return GitHubRelease(
+        version = normalizedVersion,
+        name = name,
+        body = body,
+        releaseUrl = releaseUrl
+    )
 }
 
 private fun parseVersionSegments(version: String): List<Int> {
@@ -205,9 +242,10 @@ fun About() {
                         .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    BasicText(
-                        text = release.body,
-                        style = typography.xs.secondary
+                    MarkdownText(
+                        markdown = release.body,
+                        onLinkClick = openUriSafely,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 

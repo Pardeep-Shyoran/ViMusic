@@ -3,6 +3,8 @@ package com.pardeepshyoran.vimusic.extractor
 import android.content.Context
 import android.util.Log
 import com.pardeepshyoran.vimusic.BuildConfig
+import com.pardeepshyoran.vimusic.enums.AudioCodec
+import com.pardeepshyoran.vimusic.enums.AudioQuality
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -36,6 +38,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
 private val YOUTUBE_PATH_PREFIXES = setOf("shorts", "embed", "live", "v")
@@ -104,6 +107,51 @@ object NewPipeExtractorClient {
     @Volatile
     private var sharedSystemDownloader: Downloader? = null
     private var lastSuccessfulDnsIndex: Int? = null
+    private val metadataCacheLock = Any()
+    private val metadataCache = object : LinkedHashMap<String, SongMetadataInfo>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SongMetadataInfo>?): Boolean {
+            return size > MAX_METADATA_CACHE_ENTRIES
+        }
+    }
+
+    fun getCachedSongMetadata(videoId: String): SongMetadataInfo? {
+        val canonicalId = extractYouTubeVideoId(videoId) ?: return null
+        return synchronized(metadataCacheLock) { metadataCache[canonicalId] }
+    }
+
+    fun fetchSongMetadata(context: Context, videoId: String): SongMetadataInfo? {
+        val canonicalId = extractYouTubeVideoId(videoId) ?: return null
+        getCachedSongMetadata(canonicalId)?.let { return it }
+
+        ensureInitialized(context)
+        return runCatching {
+            val streamInfo = lock.withLock {
+                configureDownloader(NewPipeDnsTarget.System)
+                val url = "https://www.youtube.com/watch?v=$canonicalId"
+                val service = ServiceList.YouTube as YoutubeService
+                StreamInfo.getInfo(service, url)
+            }
+            cacheSongMetadata(canonicalId, streamInfo)
+        }.getOrNull()
+    }
+
+    private fun cacheSongMetadata(videoId: String, streamInfo: StreamInfo): SongMetadataInfo {
+        val info = SongMetadataInfo(
+            uploadDateEpochMs = runCatching {
+                streamInfo.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli()
+            }.getOrNull(),
+            textualUploadDate = streamInfo.textualUploadDate?.takeIf { it.isNotBlank() },
+            viewCount = streamInfo.viewCount.takeIf { it >= 0L },
+            likeCount = streamInfo.likeCount.takeIf { it >= 0L },
+            uploaderName = streamInfo.uploaderName?.takeIf { it.isNotBlank() },
+            category = streamInfo.category?.takeIf { it.isNotBlank() },
+            isLive = streamInfo.isLiveStream()
+        )
+        synchronized(metadataCacheLock) {
+            metadataCache[videoId] = info
+        }
+        return info
+    }
 
     fun ensureInitialized(context: Context) {
         appContextRef.set(context.applicationContext)
@@ -120,27 +168,37 @@ object NewPipeExtractorClient {
     }
 
     @Throws(IOException::class, ExtractionException::class)
-    fun resolveAudioStream(videoId: String): NewPipeAudioResult {
+    fun resolveAudioStream(
+        videoId: String,
+        preference: AudioStreamPreference = AudioStreamPreference()
+    ): NewPipeAudioResult {
         val normalizedId = extractYouTubeVideoId(videoId) ?: videoId
+        val key = preference.cacheKey(normalizedId)
         ensureInitialized()
         return awaitAudioResolution(
+            resolutionKey = key,
             videoId = normalizedId,
-            task = audioResolutionTask(normalizedId),
+            task = audioResolutionTask(key, normalizedId, preference),
             timeoutSeconds = PLAYBACK_RESOLVE_TIMEOUT_SECONDS
         )
     }
 
     /** Opportunistic preload that never waits behind an active playback resolve. */
-    fun preloadAudioStream(videoId: String): NewPipeAudioResult? {
+    fun preloadAudioStream(
+        videoId: String,
+        preference: AudioStreamPreference = AudioStreamPreference()
+    ): NewPipeAudioResult? {
         val normalizedId = extractYouTubeVideoId(videoId) ?: return null
+        val key = preference.cacheKey(normalizedId)
         ensureInitialized()
         val task = synchronized(inFlightAudioResolutionsLock) {
-            inFlightAudioResolutions[normalizedId]
-                ?: if (lock.isLocked) null else audioResolutionTaskLocked(normalizedId)
+            inFlightAudioResolutions[key]
+                ?: if (lock.isLocked) null else audioResolutionTaskLocked(key, normalizedId, preference)
         } ?: return null
 
         return runCatching {
             awaitAudioResolution(
+                resolutionKey = key,
                 videoId = normalizedId,
                 task = task,
                 timeoutSeconds = PRELOAD_RESOLVE_TIMEOUT_SECONDS
@@ -148,27 +206,35 @@ object NewPipeExtractorClient {
         }.getOrNull()
     }
 
-    private fun audioResolutionTask(videoId: String): FutureTask<NewPipeAudioResult> =
+    private fun audioResolutionTask(
+        resolutionKey: String,
+        videoId: String,
+        preference: AudioStreamPreference
+    ): FutureTask<NewPipeAudioResult> =
         synchronized(inFlightAudioResolutionsLock) {
-            audioResolutionTaskLocked(videoId)
+            audioResolutionTaskLocked(resolutionKey, videoId, preference)
         }
 
-    private fun audioResolutionTaskLocked(videoId: String): FutureTask<NewPipeAudioResult> =
-        inFlightAudioResolutions[videoId] ?: FutureTask {
+    private fun audioResolutionTaskLocked(
+        resolutionKey: String,
+        videoId: String,
+        preference: AudioStreamPreference
+    ): FutureTask<NewPipeAudioResult> =
+        inFlightAudioResolutions[resolutionKey] ?: FutureTask {
             lock.lockInterruptibly()
             try {
-                resolveAudioStreamWithFallback(videoId)
+                resolveAudioStreamWithFallback(videoId, preference)
             } finally {
                 lock.unlock()
             }
         }.also { task ->
-            inFlightAudioResolutions[videoId] = task
+            inFlightAudioResolutions[resolutionKey] = task
             RESOLVER_EXECUTOR.execute {
                 try {
                     task.run()
                 } finally {
                     synchronized(inFlightAudioResolutionsLock) {
-                        inFlightAudioResolutions.remove(videoId, task)
+                        inFlightAudioResolutions.remove(resolutionKey, task)
                     }
                 }
             }
@@ -176,6 +242,7 @@ object NewPipeExtractorClient {
 
     @Throws(IOException::class, ExtractionException::class)
     private fun awaitAudioResolution(
+        resolutionKey: String,
         videoId: String,
         task: FutureTask<NewPipeAudioResult>,
         timeoutSeconds: Long
@@ -184,7 +251,7 @@ object NewPipeExtractorClient {
     } catch (error: TimeoutException) {
         task.cancel(true)
         synchronized(inFlightAudioResolutionsLock) {
-            inFlightAudioResolutions.remove(videoId, task)
+            inFlightAudioResolutions.remove(resolutionKey, task)
         }
         throw IOException("NewPipe stream resolution timed out for $videoId", error)
     } catch (error: CancellationException) {
@@ -199,13 +266,16 @@ object NewPipeExtractorClient {
     } catch (error: InterruptedException) {
         task.cancel(true)
         synchronized(inFlightAudioResolutionsLock) {
-            inFlightAudioResolutions.remove(videoId, task)
+            inFlightAudioResolutions.remove(resolutionKey, task)
         }
         Thread.currentThread().interrupt()
         throw IOException("NewPipe stream resolution interrupted for $videoId", error)
     }
 
-    private fun resolveAudioStreamWithFallback(videoId: String): NewPipeAudioResult {
+    private fun resolveAudioStreamWithFallback(
+        videoId: String,
+        preference: AudioStreamPreference
+    ): NewPipeAudioResult {
         var firstError: Throwable? = null
         var lastError: Throwable? = null
 
@@ -234,7 +304,7 @@ object NewPipeExtractorClient {
                     if (BuildConfig.DEBUG) {
                         Log.d(TAG, "Resolving audio stream videoId=$videoId dnsTarget=${dnsTarget.label}")
                     }
-                    val result = resolveAudioStream(videoId, dnsTarget)
+                    val result = resolveAudioStream(videoId, dnsTarget, preference)
                     if (dnsTarget is NewPipeDnsTarget.Resolved) {
                         lastSuccessfulDnsIndex = dnsTarget.index
                     }
@@ -280,7 +350,11 @@ object NewPipeExtractorClient {
         }
 
     @Throws(IOException::class, ExtractionException::class)
-    private fun resolveAudioStream(videoId: String, dnsTarget: NewPipeDnsTarget): NewPipeAudioResult {
+    private fun resolveAudioStream(
+        videoId: String,
+        dnsTarget: NewPipeDnsTarget,
+        preference: AudioStreamPreference
+    ): NewPipeAudioResult {
         configureDownloader(dnsTarget)
 
         val url = "https://www.youtube.com/watch?v=$videoId"
@@ -306,7 +380,7 @@ object NewPipeExtractorClient {
         } else {
             getPlayableAudioStreams(streamInfo, allowLiveAdaptive = true)
         }
-        val audioStream = selectDefaultAudioStream(audioStreams)
+        val audioStream = selectAudioStream(audioStreams, preference)
         val videoStream = when {
             audioStream != null -> null
             progressiveMuxedStreams.isNotEmpty() -> selectDefaultMuxedVideoStream(progressiveMuxedStreams)
@@ -328,6 +402,8 @@ object NewPipeExtractorClient {
                     "errors=${streamInfo.errors?.joinToString { it.message.orEmpty() }.orEmpty()}"
             )
         }
+
+        cacheSongMetadata(videoId, streamInfo)
 
         return NewPipeAudioResult(
             streamInfo = streamInfo,
@@ -407,9 +483,52 @@ object NewPipeExtractorClient {
         return content.isNotBlank()
     }
 
-    internal fun selectDefaultAudioStream(streams: List<AudioStream>?): AudioStream? {
+    internal fun selectDefaultAudioStream(streams: List<AudioStream>?): AudioStream? =
+        selectAudioStream(streams, AudioStreamPreference())
+
+    internal fun selectAudioStream(
+        streams: List<AudioStream>?,
+        preference: AudioStreamPreference
+    ): AudioStream? {
         if (streams.isNullOrEmpty()) return null
-        return streams.maxWithOrNull(audioStreamComparator)
+
+        val codecFiltered = when (preference.codec) {
+            AudioCodec.Opus -> streams.filter {
+                it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
+            }.ifEmpty { streams }
+            AudioCodec.M4A -> streams.filter { it.format == MediaFormat.M4A }.ifEmpty { streams }
+            AudioCodec.Auto -> streams
+        }
+
+        val comparator = when (preference.codec) {
+            AudioCodec.Auto -> audioStreamComparator
+            else -> compareBy<AudioStream> { it.effectiveBitrateKbps() }
+        }
+
+        val maxKbps = preference.quality.maxBitrateKbps ?: return codecFiltered.maxWithOrNull(comparator)
+
+        val withinCap = codecFiltered.filter { stream ->
+            val kbps = stream.effectiveBitrateKbps()
+            kbps in 1..maxKbps
+        }
+        return if (withinCap.isNotEmpty()) {
+            withinCap.maxWithOrNull(comparator)
+        } else {
+            // Fall back to the lowest available bitrate when every stream exceeds the cap.
+            codecFiltered.minWithOrNull(
+                compareBy<AudioStream> {
+                    val kbps = it.effectiveBitrateKbps()
+                    if (kbps > 0) kbps else Int.MAX_VALUE
+                }.thenByDescending { it.format.audioQualityRank() }
+            )
+        }
+    }
+
+    private fun AudioStream.effectiveBitrateKbps(): Int {
+        val raw = averageBitrate.takeIf { it > 0 } ?: bitrate
+        if (raw <= 0) return 0
+        // NewPipe reports audio bitrate in kbps for most YouTube streams, and bps if very large.
+        return if (raw > 2_000) raw / 1_000 else raw
     }
 
     private val audioStreamComparator = compareBy<AudioStream> { stream ->
@@ -451,7 +570,25 @@ object NewPipeExtractorClient {
     private const val DNS_RESOLVED_ADDRESS_ATTEMPTS = 4
     private const val PLAYBACK_RESOLVE_TIMEOUT_SECONDS = 45L
     private const val PRELOAD_RESOLVE_TIMEOUT_SECONDS = 5L
+    private const val MAX_METADATA_CACHE_ENTRIES = 100
     private val RESOLVER_EXECUTOR = Executors.newCachedThreadPool()
+}
+
+data class SongMetadataInfo(
+    val uploadDateEpochMs: Long? = null,
+    val textualUploadDate: String? = null,
+    val viewCount: Long? = null,
+    val likeCount: Long? = null,
+    val uploaderName: String? = null,
+    val category: String? = null,
+    val isLive: Boolean = false
+)
+
+data class AudioStreamPreference(
+    val quality: AudioQuality = AudioQuality.High,
+    val codec: AudioCodec = AudioCodec.Auto,
+) {
+    fun cacheKey(videoId: String): String = "$videoId:${quality.name}:${codec.name}"
 }
 
 data class NewPipeAudioResult(

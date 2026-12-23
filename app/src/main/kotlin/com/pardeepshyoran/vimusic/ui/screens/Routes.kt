@@ -16,6 +16,7 @@ import com.pardeepshyoran.vimusic.ui.screens.playlist.PlaylistScreen
 val albumRoute = Route1<String?>("albumRoute")
 val artistRoute = Route1<String?>("artistRoute")
 val builtInPlaylistRoute = Route1<BuiltInPlaylist>("builtInPlaylistRoute")
+val listeningStatsRoute = Route0("listeningStatsRoute")
 val localPlaylistRoute = Route1<Long?>("localPlaylistRoute")
 val playlistRoute = Route1<String?>("playlistRoute")
 val searchResultRoute = Route1<String>("searchResultRoute")

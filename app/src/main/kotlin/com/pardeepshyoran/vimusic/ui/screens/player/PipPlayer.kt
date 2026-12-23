@@ -38,6 +38,7 @@ import com.pardeepshyoran.vimusic.R
 import com.pardeepshyoran.vimusic.service.PlayerService
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
+import com.pardeepshyoran.vimusic.ui.styling.favoritesIcon
 import com.pardeepshyoran.vimusic.utils.DisposableListener
 import com.pardeepshyoran.vimusic.utils.SynchronizedLyrics
 import com.pardeepshyoran.vimusic.utils.center
@@ -56,10 +57,20 @@ val LocalOnEnterPipMode = staticCompositionLocalOf<(() -> Unit)?> { null }
 @Composable
 fun PipPlayer(
     binder: PlayerService.Binder?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSuppressed: Boolean = false
 ) {
     val (colorPalette, typography) = LocalAppearance.current
     val player = binder?.player
+
+    if (isSuppressed) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        )
+        return
+    }
 
     var nullableMediaItem by remember(player) {
         mutableStateOf(player?.currentMediaItem, neverEqualPolicy())
@@ -108,17 +119,29 @@ fun PipPlayer(
         val positionAndDuration by player.positionAndDurationState()
         val pipShowLyrics by rememberPreference(pipShowLyricsKey, true)
 
+        var likedAt by remember(mediaItem.mediaId) {
+            mutableStateOf<Long?>(null)
+        }
+        LaunchedEffect(mediaItem.mediaId) {
+            Database.likedAt(mediaItem.mediaId).collect { likedAt = it }
+        }
+
         var syncedLyricsText by remember(mediaItem.mediaId) {
             mutableStateOf<String?>(null)
+        }
+        var syncedLyricsOffsetMs by remember(mediaItem.mediaId) {
+            mutableStateOf(0L)
         }
 
         LaunchedEffect(mediaItem.mediaId, pipShowLyrics) {
             if (!pipShowLyrics) {
                 syncedLyricsText = null
+                syncedLyricsOffsetMs = 0L
                 return@LaunchedEffect
             }
             Database.lyrics(mediaItem.mediaId).collect { lyrics ->
                 syncedLyricsText = lyrics?.synced
+                syncedLyricsOffsetMs = lyrics?.offsetMs ?: 0L
             }
         }
 
@@ -131,7 +154,11 @@ fun PipPlayer(
 
         val synchronizedLyrics = remember(sentences, player) {
             if (sentences.isNotEmpty()) {
-                SynchronizedLyrics(sentences) { player.currentPosition + 50 }
+                SynchronizedLyrics(
+                    sentences = sentences,
+                    offsetMsProvider = { syncedLyricsOffsetMs },
+                    positionProvider = { player.currentPosition + 50 }
+                )
             } else {
                 null
             }
@@ -167,6 +194,18 @@ fun PipPlayer(
                     )
                 )
         )
+
+        if (likedAt != null) {
+            Image(
+                painter = painterResource(R.drawable.heart),
+                contentDescription = "Liked",
+                colorFilter = ColorFilter.tint(colorPalette.favoritesIcon),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(16.dp)
+            )
+        }
 
         Column(
             verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -34,7 +35,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.utils.center
 import com.pardeepshyoran.vimusic.utils.color
 import com.pardeepshyoran.vimusic.utils.isLandscape
@@ -47,9 +51,12 @@ inline fun NavigationRail(
     tabIndex: Int,
     crossinline onTabIndexChanged: (Int) -> Unit,
     content: @Composable ColumnScope.(@Composable (Int, String, Int) -> Unit) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    topIconContentDescription: String? = null,
+    noinline activeIconFor: ((Int) -> Int)? = null
 ) {
     val (colorPalette, typography) = LocalAppearance.current
+    val useGlassPill = isGlassSurface
 
     val isLandscape = isLandscape
 
@@ -72,7 +79,7 @@ inline fun NavigationRail(
         ) {
             Image(
                 painter = painterResource(topIconButtonId),
-                contentDescription = null,
+                contentDescription = topIconContentDescription,
                 colorFilter = ColorFilter.tint(colorPalette.textSecondary),
                 modifier = Modifier
                     .offset(
@@ -102,9 +109,15 @@ inline fun NavigationRail(
                     if (it == index) colorPalette.text else colorPalette.textDisabled
                 }
 
+                val resolvedIcon = if (tabIndex == index) {
+                    activeIconFor?.invoke(index) ?: icon
+                } else {
+                    icon
+                }
+
                 val iconContent: @Composable () -> Unit = {
                     Image(
-                        painter = painterResource(icon),
+                        painter = painterResource(resolvedIcon),
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(colorPalette.text),
                         modifier = Modifier
@@ -114,42 +127,61 @@ inline fun NavigationRail(
                                 translationX = (1f - dothAlpha) * -48.dp.toPx()
                                 rotationZ = if (isLandscape) 0f else -90f
                             }
-                            .size(Dimensions.navigationRailIconOffset * 2)
+                            .size(Dimensions.navigationRailIconSize)
                     )
                 }
 
                 val textContent: @Composable () -> Unit = {
                     BasicText(
                         text = text,
-                        style = typography.xs.semiBold.center.color(textColor),
+                        style = typography.xxs.semiBold.center.color(textColor),
                         modifier = Modifier
                             .vertical(enabled = !isLandscape)
                             .rotate(if (isLandscape) 0f else -90f)
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 10.dp)
                     )
                 }
 
-                val contentModifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = { onTabIndexChanged(index) })
+                val indicatorShape = RoundedCornerShape(24.dp)
+                val showGlassPill = useGlassPill &&
+                    (transition.currentState == index || transition.targetState == index)
 
-                if (isLandscape) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = contentModifier
-                            .padding(vertical = 8.dp)
-                    ) {
-                        iconContent()
-                        textContent()
+                Box(
+                    modifier = Modifier
+                        .clip(indicatorShape)
+                        .clickable(onClick = { onTabIndexChanged(index) })
+                ) {
+                    if (showGlassPill) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = dothAlpha }
+                                .glassSurface(
+                                    shape = indicatorShape,
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = Color.Transparent,
+                                    enabled = true,
+                                    borderWidth = 0.5.dp
+                                )
+                        )
                     }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = contentModifier
-                            .padding(horizontal = 8.dp)
-                    ) {
-                        iconContent()
-                        textContent()
+
+                    if (isLandscape) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                        ) {
+                            iconContent()
+                            textContent()
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            iconContent()
+                            textContent()
+                        }
                     }
                 }
             }

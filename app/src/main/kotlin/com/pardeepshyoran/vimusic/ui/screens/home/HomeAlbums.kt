@@ -89,19 +89,22 @@ fun HomeAlbums(
                     HeaderIconButton(
                         icon = R.drawable.calendar,
                         color = if (sortBy == AlbumSortBy.Year) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { sortBy = AlbumSortBy.Year }
+                        onClick = { sortBy = AlbumSortBy.Year },
+                        contentDescription = "Sort by year"
                     )
 
                     HeaderIconButton(
-                        icon = R.drawable.text,
+                        icon = R.drawable.sort_by_alpha,
                         color = if (sortBy == AlbumSortBy.Title) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { sortBy = AlbumSortBy.Title }
+                        onClick = { sortBy = AlbumSortBy.Title },
+                        contentDescription = "Sort by title"
                     )
 
                     HeaderIconButton(
                         icon = R.drawable.time,
                         color = if (sortBy == AlbumSortBy.DateAdded) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { sortBy = AlbumSortBy.DateAdded }
+                        onClick = { sortBy = AlbumSortBy.DateAdded },
+                        contentDescription = "Sort by date added"
                     )
 
                     Spacer(
@@ -113,6 +116,7 @@ fun HomeAlbums(
                         icon = R.drawable.arrow_up,
                         color = colorPalette.text,
                         onClick = { sortOrder = !sortOrder },
+                        contentDescription = "Toggle sort order",
                         modifier = Modifier
                             .graphicsLayer { rotationZ = sortOrderIconRotation }
                     )

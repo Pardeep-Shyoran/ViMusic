@@ -193,3 +193,6 @@ inline val ColorPalette.onOverlay: Color
 
 inline val ColorPalette.onOverlayShimmer: Color
     get() = PureBlackColorPalette.shimmer
+
+inline val ColorPalette.positive: Color
+    get() = if (isDark) Color(0xFF4CAF50) else Color(0xFF2E7D32)

@@ -1,41 +1,9 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
+    android:viewportWidth="24"
+    android:viewportHeight="24">
   <path
-      android:pathData="M400,304l48,48l-48,48"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
-  <path
-      android:pathData="M400,112l48,48l-48,48"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
-  <path
-      android:pathData="M64,352h85.19a80,80 0,0 0,66.56 -35.62L256,256"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
-  <path
-      android:pathData="M64,160h85.19a80,80 0,0 1,66.56 35.62l80.5,120.76A80,80 0,0 0,362.81 352H416"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
-  <path
-      android:pathData="M416,160H362.81a80,80 0,0 0,-66.56 35.62L288,208"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
+      android:fillColor="#FF000000"
+      android:pathData="M4.2,5.675L7.6,5.675A0.925,0.925 0 0,1 7.6,7.525L4.2,7.525A0.925,0.925 0 0,1 4.2,5.675ZM8.343,6.049L16.343,16.849A0.925,0.925 0 0,1 14.857,17.951L6.857,7.151A0.925,0.925 0 0,1 8.343,6.049ZM15.6,16.475L19,16.475A0.925,0.925 0 0,1 19,18.325L15.6,18.325A0.925,0.925 0 0,1 15.6,16.475ZM16.08,19.513L18.957,16.735A0.925,0.925 0 0,1 20.243,18.065L17.365,20.844A0.925,0.925 0 0,1 16.08,19.513ZM18.957,18.065L16.08,15.287A0.925,0.925 0 0,1 17.365,13.956L20.243,16.735A0.925,0.925 0 0,1 18.957,18.065ZM4.2,16.475L7.6,16.475A0.925,0.925 0 0,1 7.6,18.325L4.2,18.325A0.925,0.925 0 0,1 4.2,16.475ZM6.857,16.849L14.857,6.049A0.925,0.925 0 0,1 16.343,7.151L8.343,17.951A0.925,0.925 0 0,1 6.857,16.849ZM15.6,5.675L19,5.675A0.925,0.925 0 0,1 19,7.525L15.6,7.525A0.925,0.925 0 0,1 15.6,5.675ZM16.08,8.713L18.957,5.935A0.925,0.925 0 0,1 20.243,7.265L17.365,10.044A0.925,0.925 0 0,1 16.08,8.713ZM18.957,7.265L16.08,4.487A0.925,0.925 0 0,1 17.365,3.156L20.243,5.935A0.925,0.925 0 0,1 18.957,7.265Z"/>
 </vector>

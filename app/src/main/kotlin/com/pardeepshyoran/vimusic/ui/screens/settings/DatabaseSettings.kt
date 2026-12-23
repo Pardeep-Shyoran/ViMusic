@@ -2,6 +2,7 @@ package com.pardeepshyoran.vimusic.ui.screens.settings
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,7 +33,9 @@ import com.pardeepshyoran.vimusic.queueDispatcher
 import com.pardeepshyoran.vimusic.service.PlayerService
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.utils.PreferencesBackup
 import com.pardeepshyoran.vimusic.utils.intent
+import com.pardeepshyoran.vimusic.utils.preferences
 import com.pardeepshyoran.vimusic.utils.toast
 import java.io.File
 import java.io.FileInputStream
@@ -40,7 +43,6 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlin.concurrent.withLock
-import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -164,10 +166,58 @@ fun DatabaseSettings() {
                 }
 
                 result.onSuccess {
+                    DatabaseInitializer.reopen(appContext)
                     appContext.stopService(appContext.intent<PlayerService>())
-                    exitProcess(0)
+                    appContext.toast("Database restored; restarting app...")
+                    val restartIntent = appContext.packageManager
+                        .getLaunchIntentForPackage(appContext.packageName)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    if (restartIntent != null) {
+                        appContext.startActivity(restartIntent)
+                    }
+                    (context as? android.app.Activity)?.finishAffinity()
                 }.onFailure { error ->
                     appContext.toast(error.message ?: "Failed to restore database")
+                }
+            }
+        }
+
+    val exportPrefsLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            databaseIoScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = PreferencesBackup.exportToJson(appContext.preferences)
+                        appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("Couldn't open output stream")
+                    }
+                }
+                result.onSuccess {
+                    appContext.toast("Preferences exported")
+                }.onFailure { error ->
+                    appContext.toast(error.message ?: "Failed to export preferences")
+                }
+            }
+        }
+
+    val importPrefsLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            databaseIoScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val jsonText = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                            input.bufferedReader(Charsets.UTF_8).readText()
+                        } ?: error("Couldn't open preferences file")
+                        PreferencesBackup.importFromJson(appContext.preferences, jsonText)
+                    }
+                }
+                result.onSuccess { count ->
+                    appContext.toast("Imported $count preferences")
+                }.onFailure { error ->
+                    appContext.toast(error.message ?: "Failed to import preferences")
                 }
             }
         }
@@ -242,6 +292,40 @@ fun DatabaseSettings() {
                 }
             }
         )
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "PREFERENCES")
+
+        SettingsDescription(text = "Export or restore app settings (theme, audio quality, lyrics provider, player layout) as a JSON file.")
+
+        SettingsEntry(
+            title = "Export preferences",
+            text = "Save app preferences as JSON",
+            onClick = {
+                @SuppressLint("SimpleDateFormat")
+                val dateFormat = SimpleDateFormat("yyyyMMddHHmmss")
+                try {
+                    exportPrefsLauncher.launch("vimusic_prefs_${dateFormat.format(Date())}.json")
+                } catch (_: ActivityNotFoundException) {
+                    context.toast("Couldn't find an application to create documents")
+                }
+            }
+        )
+
+        SettingsEntry(
+            title = "Import preferences",
+            text = "Restore app preferences from JSON",
+            onClick = {
+                try {
+                    importPrefsLauncher.launch(
+                        arrayOf("application/json", "text/plain", "application/octet-stream")
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    context.toast("Couldn't find an application to open documents")
+                }
+            }
+        )
     }
 }
 
@@ -270,7 +354,7 @@ private fun validateRestoreDatabase(file: File) {
 
     SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { sqliteDb ->
         val version = sqliteDb.version
-        if (version !in 1..24) {
+        if (version !in 1..25) {
             error("Unsupported database version: $version")
         }
 

@@ -6,6 +6,9 @@ import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.only
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,6 +30,7 @@ import com.pardeepshyoran.innertube.models.bodies.BrowseBody
 import com.pardeepshyoran.innertube.requests.albumPage
 import com.pardeepshyoran.compose.routing.RouteHandler
 import com.pardeepshyoran.vimusic.Database
+import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.R
 import com.pardeepshyoran.vimusic.internal
 import com.pardeepshyoran.vimusic.models.Album
@@ -36,6 +40,7 @@ import com.pardeepshyoran.vimusic.queueDispatcher
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
 import com.pardeepshyoran.vimusic.ui.components.themed.HeaderIconButton
 import com.pardeepshyoran.vimusic.ui.components.themed.HeaderPlaceholder
+import com.pardeepshyoran.vimusic.ui.components.themed.PullToRefreshContainer
 import com.pardeepshyoran.vimusic.ui.components.themed.Scaffold
 import com.pardeepshyoran.vimusic.ui.components.themed.adaptiveThumbnailContent
 import com.pardeepshyoran.vimusic.ui.items.AlbumItem
@@ -55,6 +60,7 @@ import kotlinx.coroutines.withContext
 @ExperimentalAnimationApi
 @Composable
 fun AlbumScreen(browseId: String) {
+    val context = LocalContext.current
     val saveableStateHolder = rememberSaveableStateHolder()
 
     var tabIndex by rememberSaveable {
@@ -66,12 +72,14 @@ fun AlbumScreen(browseId: String) {
     var hasError by remember(browseId) { mutableStateOf(false) }
     var retryCount by remember(browseId) { mutableStateOf(0) }
     var forceRefresh by remember(browseId) { mutableStateOf(false) }
+    var isRefreshing by remember(browseId) { mutableStateOf(false) }
 
     PersistMapCleanup(tagPrefix = "album/$browseId/")
 
     LaunchedEffect(browseId, retryCount) {
         if (browseId.isBlank() || browseId == "null") {
             hasError = true
+            isRefreshing = false
             return@LaunchedEffect
         }
 
@@ -81,7 +89,8 @@ fun AlbumScreen(browseId: String) {
             .collect { (currentAlbum, tabIndex) ->
                 album = currentAlbum
 
-                if (albumPage == null && (currentAlbum?.timestamp == null || tabIndex == 1 || forceRefresh)) {
+                if (forceRefresh || (albumPage == null && (currentAlbum?.timestamp == null || tabIndex == 1))) {
+                    val isManualRefresh = isRefreshing
                     forceRefresh = false
                     hasError = false
                     val fetchedPage = withContext(Dispatchers.IO) {
@@ -119,9 +128,16 @@ fun AlbumScreen(browseId: String) {
                                 )
                             }
                         }
+                    } else if (albumPage != null || currentAlbum?.timestamp != null) {
+                        if (isManualRefresh) {
+                            context.toast("Couldn't refresh")
+                        }
                     } else {
                         hasError = true
                     }
+                    isRefreshing = false
+                } else {
+                    isRefreshing = false
                 }
             }
     }
@@ -157,6 +173,7 @@ fun AlbumScreen(browseId: String) {
                                 },
                                 color = colorPalette.accent,
                                 enabled = album != null,
+                                contentDescription = if (album?.bookmarkedAt == null) "Bookmark album" else "Remove bookmark",
                                 onClick = {
                                     val bookmarkedAt =
                                         if (album?.bookmarkedAt == null) System.currentTimeMillis() else null
@@ -172,6 +189,7 @@ fun AlbumScreen(browseId: String) {
                             HeaderIconButton(
                                 icon = R.drawable.share_social,
                                 color = colorPalette.text,
+                                contentDescription = "Share album",
                                 onClick = {
                                     (album?.shareUrl ?: "https://music.youtube.com/browse/$browseId").let { url ->
                                         val sendIntent = Intent().apply {
@@ -202,14 +220,35 @@ fun AlbumScreen(browseId: String) {
 
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
+                topIconContentDescription = "Back",
                 onTopIconButtonClick = pop,
                 tabIndex = tabIndex,
                 onTabChanged = { tabIndex = it },
+                activeIconFor = { index ->
+                    when (index) {
+                        0 -> R.drawable.musical_notes
+                        1 -> R.drawable.album_versions
+                        else -> R.drawable.musical_notes
+                    }
+                },
                 tabColumnContent = { Item ->
                     Item(0, "Songs", R.drawable.musical_notes)
-                    Item(1, "Other versions", R.drawable.disc)
+                    Item(1, "Other versions", R.drawable.album_versions)
                 }
             ) { currentTabIndex ->
+                PullToRefreshContainer(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        isRefreshing = true
+                        hasError = false
+                        forceRefresh = true
+                        retryCount++
+                    },
+                    indicatorPaddingTop = LocalPlayerAwareWindowInsets.current
+                        .only(WindowInsetsSides.Top)
+                        .asPaddingValues()
+                        .calculateTopPadding()
+                ) {
                 saveableStateHolder.SaveableStateProvider(key = currentTabIndex) {
                     when (currentTabIndex) {
                         0 -> AlbumSongs(
@@ -265,6 +304,7 @@ fun AlbumScreen(browseId: String) {
                             )
                         }
                     }
+                }
                 }
             }
         }

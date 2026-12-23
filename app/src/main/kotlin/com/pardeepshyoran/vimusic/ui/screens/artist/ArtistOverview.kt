@@ -303,7 +303,7 @@ fun ArtistOverview(
                             )
 
                             BasicText(
-                                text = "„",
+                                text = "”",
                                 style = typography.xxl.semiBold,
                                 modifier = Modifier
                                     .offset(y = 4.dp)

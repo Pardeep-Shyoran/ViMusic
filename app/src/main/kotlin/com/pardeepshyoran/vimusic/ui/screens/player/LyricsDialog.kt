@@ -1,8 +1,14 @@
 package com.pardeepshyoran.vimusic.ui.screens.player
 
-import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,6 +46,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -48,6 +56,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,8 +71,9 @@ import com.pardeepshyoran.vimusic.R
 import com.pardeepshyoran.vimusic.ui.components.themed.IconButton
 import com.pardeepshyoran.vimusic.ui.components.themed.TextFieldDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.TextPlaceholder
-import com.pardeepshyoran.vimusic.ui.components.themed.TextToggle
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.shimmer
 import com.pardeepshyoran.vimusic.utils.DEFAULT_LYRICS_FONT_SIZE_SP
 import com.pardeepshyoran.vimusic.utils.MAX_LYRICS_FONT_SIZE_SP
@@ -72,6 +82,7 @@ import com.pardeepshyoran.vimusic.utils.SynchronizedLyrics
 import com.pardeepshyoran.vimusic.utils.center
 import com.pardeepshyoran.vimusic.utils.clampLyricsFontSize
 import com.pardeepshyoran.vimusic.utils.color
+import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid12
 import com.pardeepshyoran.vimusic.utils.lyricsFontSizeKey
 import com.pardeepshyoran.vimusic.utils.medium
 import com.pardeepshyoran.vimusic.utils.rememberPreference
@@ -83,6 +94,7 @@ import com.pardeepshyoran.vimusic.utils.verticalFadingEdge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun LyricsDialog(
@@ -154,7 +166,7 @@ fun LyricsDialog(
                     .fillMaxSize()
                     .alpha(0.16f)
                     .let {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (isAtLeastAndroid12) {
                             it.blur(24.dp)
                         } else {
                             it
@@ -215,19 +227,77 @@ fun LyricsDialog(
                         )
                     }
 
-                    TextToggle(
-                        state = state.isShowingSynchronizedLyrics,
-                        toggleState = {
-                            state.isShowingSynchronizedLyrics = !state.isShowingSynchronizedLyrics
-                        },
-                        name = "Synced",
-                        backgroundColor = colorPalette.background1
-                    )
+                    state.syncedSourceLabel?.takeIf { state.isShowingSynchronizedLyrics }?.let { source ->
+                        BasicText(
+                            text = source,
+                            style = typography.xxs.medium.secondary,
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.background1
+                                )
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    val syncedToggleColor = if (state.isShowingSynchronizedLyrics) colorPalette.text else colorPalette.textSecondary
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .glassSurface(
+                                shape = RoundedCornerShape(16.dp),
+                                elevation = GlassElevation.Elevated,
+                                solidColor = colorPalette.background1
+                            )
+                            .clickable {
+                                state.isShowingSynchronizedLyrics = !state.isShowingSynchronizedLyrics
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .animateContentSize()
+                    ) {
+                        Image(
+                            painter = painterResource(
+                                if (state.isShowingSynchronizedLyrics) R.drawable.subtitles_filled
+                                else R.drawable.subtitles
+                            ),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(syncedToggleColor),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Row {
+                            BasicText(
+                                text = "Synced ",
+                                style = typography.xxs.medium.color(syncedToggleColor)
+                            )
+                            AnimatedContent(
+                                targetState = state.isShowingSynchronizedLyrics,
+                                transitionSpec = {
+                                    val slideDirection =
+                                        if (targetState) AnimatedContentTransitionScope.SlideDirection.Up
+                                        else AnimatedContentTransitionScope.SlideDirection.Down
+
+                                    ContentTransform(
+                                        targetContentEnter = slideIntoContainer(slideDirection) + fadeIn(),
+                                        initialContentExit = slideOutOfContainer(slideDirection) + fadeOut()
+                                    )
+                                },
+                                label = ""
+                            ) {
+                                BasicText(
+                                    text = if (it) "on" else "off",
+                                    style = typography.xxs.medium.color(syncedToggleColor)
+                                )
+                            }
+                        }
+                    }
 
                     IconButton(
                         icon = R.drawable.close,
                         color = colorPalette.text,
                         onClick = onDismiss,
+                        contentDescription = "Close lyrics",
                         modifier = Modifier
                             .padding(4.dp)
                             .size(20.dp)
@@ -251,9 +321,14 @@ fun LyricsDialog(
                             text = "An error has occurred while fetching the ${if (state.isShowingSynchronizedLyrics) "synchronized " else ""}lyrics",
                             style = typography.xs.center.medium.color(colorPalette.text),
                             modifier = Modifier
-                                .background(colorPalette.background1.copy(alpha = 0.85f))
-                                .padding(all = 8.dp)
                                 .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .glassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                )
+                                .padding(all = 8.dp)
                         )
                     }
 
@@ -267,9 +342,14 @@ fun LyricsDialog(
                             text = "${if (state.isShowingSynchronizedLyrics) "Synchronized l" else "L"}yrics are not available for this song",
                             style = typography.xs.center.medium.color(colorPalette.text),
                             modifier = Modifier
-                                .background(colorPalette.background1.copy(alpha = 0.85f))
-                                .padding(all = 8.dp)
                                 .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .glassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                )
+                                .padding(all = 8.dp)
                         )
                     }
 
@@ -297,18 +377,25 @@ fun LyricsDialog(
                             text = "No valid LRC timestamps found; showing plain lyrics",
                             style = typography.xs.center.medium.color(colorPalette.text),
                             modifier = Modifier
-                                .background(colorPalette.background1.copy(alpha = 0.85f))
-                                .padding(all = 8.dp)
                                 .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .glassSurface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                )
+                                .padding(all = 8.dp)
                         )
                     }
 
                     if (!text.isNullOrEmpty()) {
                         if (state.isShowingSynchronizedLyrics && hasValidSyncedSentences) {
                             val synchronizedLyrics = remember(parsedSentences, player) {
-                                SynchronizedLyrics(parsedSentences) {
-                                    (player?.currentPosition ?: 0L) + 50
-                                }
+                                SynchronizedLyrics(
+                                    sentences = parsedSentences,
+                                    offsetMsProvider = { state.offsetMs },
+                                    positionProvider = { (player?.currentPosition ?: 0L) + 50 }
+                                )
                             }
 
                             val lazyListState = rememberLazyListState(
@@ -353,7 +440,7 @@ fun LyricsDialog(
                                 }
                             }
 
-                            LaunchedEffect(synchronizedLyrics, player, viewportHeightPx) {
+                            LaunchedEffect(synchronizedLyrics, player, viewportHeightPx, state.offsetMs) {
                                 while (isActive) {
                                     delay(50)
                                     val indexChanged = synchronizedLyrics.update()
@@ -399,7 +486,8 @@ fun LyricsDialog(
                                             .clickable(enabled = player != null && !isBlankLine) {
                                                 seekPositionForSentence(
                                                     synchronizedLyrics.sentences,
-                                                    index
+                                                    index,
+                                                    state.offsetMs
                                                 )?.let { pos ->
                                                     player?.seekTo(pos)
                                                     synchronizedLyrics.update()
@@ -453,13 +541,74 @@ fun LyricsDialog(
                     }
                 }
 
+                // Timing offset row (synced lyrics only)
+                if (state.isShowingSynchronizedLyrics && !state.text.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glassSurface(
+                                shape = RectangleShape,
+                                elevation = GlassElevation.Elevated,
+                                solidColor = colorPalette.background1.copy(alpha = 0.72f),
+                                topEdgeOnly = true
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        BasicText(
+                            text = "Sync:",
+                            style = typography.xxs.medium.secondary
+                        )
+                        listOf(-500L to "-0.5s", -100L to "-0.1s").forEach { (delta, label) ->
+                            BasicText(
+                                text = label,
+                                style = typography.xxs.semiBold.color(colorPalette.text),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { state.updateOffsetMs(state.offsetMs + delta) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        BasicText(
+                            text = String.format(Locale.US, "%+.1fs", state.offsetMs / 1000f),
+                            style = typography.xxs.semiBold.color(
+                                if (state.offsetMs != 0L) colorPalette.accent else colorPalette.text
+                            ),
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.background0.copy(alpha = 0.7f)
+                                )
+                                .clickable(enabled = state.offsetMs != 0L) { state.updateOffsetMs(0L) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        listOf(100L to "+0.1s", 500L to "+0.5s").forEach { (delta, label) ->
+                            BasicText(
+                                text = label,
+                                style = typography.xxs.semiBold.color(colorPalette.text),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { state.updateOffsetMs(state.offsetMs + delta) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
                 // Footer
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colorPalette.background1.copy(alpha = 0.85f))
+                        .glassSurface(
+                            shape = RectangleShape,
+                            elevation = GlassElevation.Elevated,
+                            solidColor = colorPalette.background1.copy(alpha = 0.85f),
+                            topEdgeOnly = true
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Row(
@@ -515,6 +664,7 @@ fun LyricsDialog(
                             color = colorPalette.text,
                             enabled = hasPlainLyrics,
                             onClick = { coroutineScope.launch { state.copyLyrics(clipboard, context) } },
+                            contentDescription = "Copy lyrics",
                             modifier = Modifier
                                 .alpha(if (hasPlainLyrics) 1f else 0.4f)
                                 .padding(8.dp)
@@ -526,6 +676,7 @@ fun LyricsDialog(
                             color = colorPalette.text,
                             enabled = hasPlainLyrics,
                             onClick = { state.shareLyrics(context) },
+                            contentDescription = "Share lyrics",
                             modifier = Modifier
                                 .alpha(if (hasPlainLyrics) 1f else 0.4f)
                                 .padding(8.dp)
@@ -536,16 +687,18 @@ fun LyricsDialog(
                             icon = R.drawable.pencil,
                             color = colorPalette.text,
                             onClick = { isEditing = true },
+                            contentDescription = "Edit lyrics",
                             modifier = Modifier
                                 .padding(8.dp)
                                 .size(20.dp)
                         )
 
                         IconButton(
-                            icon = R.drawable.download,
+                            icon = R.drawable.refresh,
                             color = colorPalette.text,
                             enabled = canRefetch,
                             onClick = state::refetchLyrics,
+                            contentDescription = "Refresh lyrics",
                             modifier = Modifier
                                 .alpha(if (canRefetch) 1f else 0.4f)
                                 .padding(8.dp)
@@ -556,6 +709,7 @@ fun LyricsDialog(
                             icon = R.drawable.search,
                             color = colorPalette.text,
                             onClick = { state.searchOnline(context) },
+                            contentDescription = "Search lyrics online",
                             modifier = Modifier
                                 .padding(8.dp)
                                 .size(20.dp)

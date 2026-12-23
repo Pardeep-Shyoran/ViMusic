@@ -52,12 +52,24 @@ fun SettingsScreen() {
                 onTopIconButtonClick = pop,
                 tabIndex = tabIndex,
                 onTabChanged = onTabChanged,
+                topIconContentDescription = "Back",
+                activeIconFor = { index ->
+                    when (index) {
+                        0 -> R.drawable.color_palette_filled
+                        1 -> R.drawable.tune_player
+                        2 -> R.drawable.storage_cache
+                        3 -> R.drawable.database_filled
+                        4 -> R.drawable.more_settings
+                        5 -> R.drawable.information_filled
+                        else -> R.drawable.information
+                    }
+                },
                 tabColumnContent = { Item ->
                     Item(0, "Appearance", R.drawable.color_palette)
-                    Item(1, "Player", R.drawable.play)
-                    Item(2, "Cache", R.drawable.server)
-                    Item(3, "Database", R.drawable.server)
-                    Item(4, "Other", R.drawable.shapes)
+                    Item(1, "Player", R.drawable.tune_player)
+                    Item(2, "Cache", R.drawable.storage_cache)
+                    Item(3, "Database", R.drawable.database)
+                    Item(4, "Other", R.drawable.more_settings)
                     Item(5, "About", R.drawable.information)
                 }
             ) { currentTabIndex ->

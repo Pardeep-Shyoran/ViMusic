@@ -18,8 +18,8 @@ android {
         applicationId = "com.pardeepshyoran.vimusic"
         minSdk = 24
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.5.9"
+        versionCode = 24
+        versionName = "0.6.0"
     }
 
     flavorDimensions += "transport"
@@ -172,6 +172,7 @@ dependencies {
 
     implementation(projects.innertube)
     implementation(projects.kugou)
+    implementation(projects.lrclib)
 
     coreLibraryDesugaring(libs.desugaring)
 

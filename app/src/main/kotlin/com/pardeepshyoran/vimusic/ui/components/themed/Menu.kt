@@ -2,9 +2,9 @@ package com.pardeepshyoran.vimusic.ui.components.themed
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -22,7 +23,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.utils.medium
 import com.pardeepshyoran.vimusic.utils.secondary
 
@@ -33,17 +36,27 @@ inline fun Menu(
 ) {
     val (colorPalette) = LocalAppearance.current
 
-    Column(
+    Box(
         modifier = modifier
             .padding(top = 48.dp)
-            .verticalScroll(rememberScrollState())
             .fillMaxWidth()
-            .background(colorPalette.background1)
-            .padding(top = 2.dp)
-            .padding(vertical = 8.dp)
-            .navigationBarsPadding(),
-        content = content
-    )
+            .glassSurface(
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                elevation = GlassElevation.Elevated,
+                solidColor = colorPalette.background1,
+                topEdgeOnly = true
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = 2.dp)
+                .padding(vertical = 8.dp)
+                .navigationBarsPadding(),
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -71,7 +84,7 @@ fun MenuEntry(
             contentDescription = null,
             colorFilter = ColorFilter.tint(colorPalette.text),
             modifier = Modifier
-                .size(15.dp)
+                .size(18.dp)
         )
 
         Column(

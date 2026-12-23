@@ -24,6 +24,7 @@ fun LocalPlaylistScreen(playlistId: Long) {
         host {
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
+                topIconContentDescription = "Back",
                 onTopIconButtonClick = pop,
                 tabIndex = 0,
                 onTabChanged = { },

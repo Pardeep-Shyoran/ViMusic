@@ -69,6 +69,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
+data class SongListenStats(
+    val listenCount: Int = 0,
+    val lastPlayedAt: Long? = null,
+    val firstPlayedAt: Long? = null
+)
+
 @Dao
 interface Database {
     companion object : Database by (
@@ -176,6 +182,9 @@ interface Database {
 
     @Query("DELETE FROM Lyrics WHERE songId = :songId")
     fun deleteLyrics(songId: String)
+
+    @Query("UPDATE Lyrics SET offsetMs = :offsetMs WHERE songId = :songId")
+    fun updateLyricsOffset(songId: String, offsetMs: Long): Int
 
     @Query("SELECT * FROM Artist WHERE id = :id")
     fun artist(id: String): Flow<Artist?>
@@ -358,6 +367,9 @@ interface Database {
 
     @Query("SELECT COUNT (*) FROM Event")
     fun eventsCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) AS listenCount, MAX(timestamp) AS lastPlayedAt, MIN(timestamp) AS firstPlayedAt FROM Event WHERE songId = :songId")
+    fun songListenStats(songId: String): Flow<SongListenStats>
 
     @Query("DELETE FROM Event")
     fun clearEvents()
@@ -619,7 +631,7 @@ interface Database {
     views = [
         SortedSongPlaylistMap::class
     ],
-    version = 24,
+    version = 25,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -657,7 +669,8 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
                 From10To11Migration(),
                 From14To15Migration(),
                 From22To23Migration(),
-                From23To24Migration()
+                From23To24Migration(),
+                From24To25Migration()
             )
             .build()
 
@@ -848,6 +861,12 @@ abstract class DatabaseInitializer protected constructor() : RoomDatabase() {
             )
             db.execSQL("DROP TABLE QueuedMediaItem")
             db.execSQL("ALTER TABLE QueuedMediaItem_new RENAME TO QueuedMediaItem")
+        }
+    }
+
+    class From24To25Migration : Migration(24, 25) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `Lyrics` ADD COLUMN `offsetMs` INTEGER NOT NULL DEFAULT 0")
         }
     }
 }

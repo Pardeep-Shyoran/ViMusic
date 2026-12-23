@@ -1,5 +1,6 @@
 package com.pardeepshyoran.vimusic.ui.screens.player
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.tween
@@ -11,7 +12,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,7 +32,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -45,8 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
@@ -83,14 +82,17 @@ import com.pardeepshyoran.vimusic.ui.components.themed.NonQueuedMediaItemMenu
 import com.pardeepshyoran.vimusic.ui.components.themed.QueuedMediaItemMenu
 import com.pardeepshyoran.vimusic.ui.components.themed.SecondaryTextButton
 import com.pardeepshyoran.vimusic.ui.components.themed.TextFieldDialog
-import com.pardeepshyoran.vimusic.ui.components.themed.TextToggle
 import com.pardeepshyoran.vimusic.ui.items.SongItem
 import com.pardeepshyoran.vimusic.ui.items.SongItemPlaceholder
 import com.pardeepshyoran.vimusic.ui.modifiers.swipeToClose
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.elevatedPlayerBarSurface
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.onOverlay
 import com.pardeepshyoran.vimusic.ui.styling.px
 import com.pardeepshyoran.vimusic.utils.DisposableListener
@@ -139,41 +141,53 @@ fun Queue(
         collapsedContent = {
             Box(
                 modifier = Modifier
-                    .clip(shape)
-                    .drawBehind { drawRect(backgroundColorProvider()) }
                     .fillMaxSize()
                     .padding(horizontalBottomPaddingValues)
+                    .padding(horizontal = Dimensions.floatingPillHorizontalPadding)
+                    .padding(bottom = Dimensions.floatingPillBottomPadding)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp)
+                        .glassSurface(
+                            shape = RoundedCornerShape(Dimensions.floatingPillCornerRadius),
+                            elevation = GlassElevation.Elevated,
+                            solidColor = backgroundColorProvider(),
+                            topEdgeOnly = false,
+                            fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.90f else 0.86f
+                        )
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 20.dp)
                     ) {
-                        beforeContent()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            beforeContent()
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            afterContent()
+                        }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        afterContent()
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.queue_music),
+                        contentDescription = "Queue",
+                        colorFilter = ColorFilter.tint(colorPalette.text),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(18.dp)
+                    )
                 }
-
-                Image(
-                    painter = painterResource(R.drawable.playlist),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(colorPalette.text),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(18.dp)
-                )
             }
         }
     ) {
@@ -249,24 +263,29 @@ fun Queue(
         val rippleIndication = rememberThemeRipple(bounded = false)
 
         val musicBarsTransition = updateTransition(targetState = mediaItemIndex, label = "")
+        val glassEnabled = isGlassSurface
 
-        Column {
-            Box(
+        Box(
+            modifier = Modifier
+                .glassSurface(
+                    shape = shape,
+                    elevation = GlassElevation.Elevated,
+                    solidColor = colorPalette.background1,
+                    topEdgeOnly = true
+                )
+                .fillMaxSize()
+        ) {
+            ReorderingLazyColumn(
+                reorderingState = reorderingState,
+                contentPadding = windowInsets
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom)
+                    .add(WindowInsets(bottom = Dimensions.collapsedPlayer + Dimensions.floatingPillBottomPadding + 12.dp))
+                    .asPaddingValues(),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .clip(shape)
-                    .background(colorPalette.background1)
-                    .weight(1f)
-            ) {
-                ReorderingLazyColumn(
-                    reorderingState = reorderingState,
-                    contentPadding = windowInsets
-                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
-                        .asPaddingValues(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .nestedScroll(layoutState.preUpPostDownNestedScrollConnection)
+                    .nestedScroll(layoutState.preUpPostDownNestedScrollConnection)
 
-                ) {
+            ) {
                     items(
                         items = windows,
                         key = { it.uid.hashCode() }
@@ -316,12 +335,13 @@ fun Queue(
                                     color = colorPalette.textDisabled,
                                     indication = rippleIndication,
                                     onClick = {},
+                                    contentDescription = "Reorder",
                                     modifier = Modifier
                                         .reorder(
                                             reorderingState = reorderingState,
                                             index = window.firstPeriodIndex
                                         )
-                                        .size(18.dp)
+                                        .size(20.dp)
                                 )
                             },
                             modifier = Modifier
@@ -353,7 +373,13 @@ fun Queue(
                                     reorderingState = reorderingState,
                                     index = window.firstPeriodIndex
                                 )
-                                .background(colorPalette.background1)
+                                .background(
+                                    when {
+                                        !glassEnabled -> colorPalette.background1
+                                        isPlayingThisMediaItem -> colorPalette.accent.copy(alpha = 0.14f)
+                                        else -> Color.Transparent
+                                    }
+                                )
                                 .let {
                                     if (horizontalSwipeToRemoveItem && !isPlayingThisMediaItem) {
                                         it.swipeToClose(
@@ -416,7 +442,7 @@ fun Queue(
                             }
 
                             IconButton(
-                                icon = R.drawable.sync,
+                                icon = R.drawable.refresh,
                                 color = if (currentMediaId != null) colorPalette.text else colorPalette.textDisabled,
                                 enabled = currentMediaId != null,
                                 onClick = {
@@ -424,6 +450,7 @@ fun Queue(
                                         binder.fetchRadioSuggestions(it, forceRefresh = true)
                                     }
                                 },
+                                contentDescription = "Refresh suggestions",
                                 modifier = Modifier
                                     .padding(all = 4.dp)
                                     .size(18.dp)
@@ -433,6 +460,7 @@ fun Queue(
                                 icon = if (isSuggestionsExpanded) R.drawable.chevron_up else R.drawable.chevron_down,
                                 color = colorPalette.text,
                                 onClick = { isSuggestionsExpanded = !isSuggestionsExpanded },
+                                contentDescription = if (isSuggestionsExpanded) "Collapse suggestions" else "Expand suggestions",
                                 modifier = Modifier
                                     .padding(all = 4.dp)
                                     .size(18.dp)
@@ -481,6 +509,7 @@ fun Queue(
                                                 binder.removeSuggestion(item.mediaId)
                                                 player.enqueue(item)
                                             },
+                                            contentDescription = "Add to queue",
                                             modifier = Modifier
                                                 .padding(all = 4.dp)
                                                 .size(18.dp)
@@ -514,68 +543,80 @@ fun Queue(
                                                 }
                                             }
                                         )
-                                        .background(colorPalette.background1)
+                                        .background(if (glassEnabled) Color.Transparent else colorPalette.background1)
                                 )
                             }
                         }
                     }
                 }
 
-                FloatingActionsContainerWithScrollToTop(
-                    lazyListState = reorderingState.lazyListState,
-                    iconId = R.drawable.shuffle,
-                    visible = !reorderingState.isDragging,
-                    windowInsets = windowInsets.only(WindowInsetsSides.Horizontal),
-                    onClick = {
-                        reorderingState.coroutineScope.launch {
-                            reorderingState.lazyListState.smoothScrollToTop()
-                        }.invokeOnCompletion {
-                            player.shuffleQueue()
-                        }
+            FloatingActionsContainerWithScrollToTop(
+                lazyListState = reorderingState.lazyListState,
+                iconId = R.drawable.shuffle,
+                visible = !reorderingState.isDragging,
+                windowInsets = windowInsets
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                    .add(WindowInsets(bottom = Dimensions.collapsedPlayer + Dimensions.floatingPillBottomPadding)),
+                onClick = {
+                    reorderingState.coroutineScope.launch {
+                        reorderingState.lazyListState.smoothScrollToTop()
+                    }.invokeOnCompletion {
+                        player.shuffleQueue()
                     }
-                )
-            }
+                }
+            )
 
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val pillShape = RoundedCornerShape(Dimensions.floatingPillCornerRadius)
+            Box(
                 modifier = Modifier
-                    .clickable(onClick = layoutState::collapseSoft)
-                    .background(colorPalette.elevatedBackground2)
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
                     .padding(horizontalBottomPaddingValues)
-                    .height(64.dp)
+                    .padding(
+                        start = Dimensions.floatingPillHorizontalPadding,
+                        end = Dimensions.floatingPillHorizontalPadding,
+                        bottom = Dimensions.floatingPillBottomPadding
+                    )
+                    .height(Dimensions.collapsedPlayer)
+                    .glassSurface(
+                        shape = pillShape,
+                        elevation = GlassElevation.Elevated,
+                        solidColor = colorPalette.elevatedBackground2,
+                        topEdgeOnly = false,
+                        fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.92f else 0.88f
+                    )
+                    .clickable(onClick = layoutState::collapseSoft)
+                    .padding(horizontal = 12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.align(Alignment.CenterStart)
                 ) {
-                    TextToggle(
+                    QueueIconToggle(
+                        icon = R.drawable.infinite,
                         state = queueLoopEnabled,
                         toggleState = { queueLoopEnabled = !queueLoopEnabled },
-                        name = "Loop",
-                        backgroundColor = colorPalette.elevatedPlayerBarSurface
+                        contentDescription = if (queueLoopEnabled) "Loop on" else "Loop off",
+                        inactiveBackgroundColor = colorPalette.elevatedPlayerBarSurface
                     )
 
-                    TextToggle(
+                    QueueIconToggle(
+                        icon = R.drawable.radio,
                         state = autoQueueRadio,
                         toggleState = { autoQueueRadio = !autoQueueRadio },
-                        name = "Auto-radio",
-                        backgroundColor = colorPalette.elevatedPlayerBarSurface
+                        contentDescription = if (autoQueueRadio) "Auto-radio on" else "Auto-radio off",
+                        inactiveBackgroundColor = colorPalette.elevatedPlayerBarSurface
                     )
                 }
 
                 Image(
                     painter = painterResource(R.drawable.chevron_down),
-                    contentDescription = null,
+                    contentDescription = "Collapse queue",
                     colorFilter = ColorFilter.tint(colorPalette.text),
                     modifier = Modifier
-                        .size(18.dp)
+                        .align(Alignment.Center)
+                        .size(20.dp)
                 )
 
                 BasicText(
@@ -583,7 +624,12 @@ fun Queue(
                     style = typography.xxs.medium,
                     maxLines = 1,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .align(Alignment.CenterEnd)
+                        .glassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = GlassElevation.Subtle,
+                            solidColor = colorPalette.elevatedPlayerBarSurface
+                        )
                         .clickable {
                             val mediaItems = windows.map { it.mediaItem }
 
@@ -680,10 +726,41 @@ fun Queue(
                                 }
                             }
                         }
-                        .background(colorPalette.elevatedPlayerBarSurface)
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun QueueIconToggle(
+    @DrawableRes icon: Int,
+    state: Boolean,
+    toggleState: () -> Unit,
+    contentDescription: String,
+    inactiveBackgroundColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val colorPalette = LocalAppearance.current.colorPalette
+    val iconColor = if (state) colorPalette.onAccent else colorPalette.textSecondary
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(38.dp)
+            .glassSurface(
+                shape = CircleShape,
+                elevation = if (state) GlassElevation.Accent else GlassElevation.Subtle,
+                solidColor = if (state) colorPalette.accent else inactiveBackgroundColor
+            )
+            .clickable(onClick = toggleState)
+    ) {
+        Image(
+            painter = painterResource(icon),
+            contentDescription = contentDescription,
+            colorFilter = ColorFilter.tint(iconColor),
+            modifier = Modifier.size(18.dp)
+        )
     }
 }

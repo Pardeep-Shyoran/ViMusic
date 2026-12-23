@@ -1,6 +1,7 @@
 package com.pardeepshyoran.vimusic
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -17,6 +18,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import android.util.Rational
 import android.widget.Toast
@@ -100,12 +102,18 @@ import com.pardeepshyoran.vimusic.ui.screens.searchResultRoute
 import com.pardeepshyoran.vimusic.ui.styling.Appearance
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalSurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.LocalThemeRippleConfiguration
+import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.colorPaletteOf
 import com.pardeepshyoran.vimusic.ui.styling.dynamicColorPaletteOf
 import com.pardeepshyoran.vimusic.ui.styling.rememberThemeRipple
 import com.pardeepshyoran.vimusic.ui.styling.themeRippleConfiguration
 import com.pardeepshyoran.vimusic.ui.styling.typographyOf
+import com.pardeepshyoran.vimusic.utils.ACTION_SCREEN_LOCK_SUPPRESS_PIP
+import com.pardeepshyoran.vimusic.utils.DEFAULT_AUTO_PIP_ON_LEAVE
+import com.pardeepshyoran.vimusic.utils.PipEligibilityInput
+import com.pardeepshyoran.vimusic.utils.PipLockscreenCoordinator
 import com.pardeepshyoran.vimusic.utils.applyFontPaddingKey
 import com.pardeepshyoran.vimusic.utils.asMediaItem
 import com.pardeepshyoran.vimusic.utils.autoPipOnLeaveKey
@@ -120,9 +128,14 @@ import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid6
 import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid8
 import com.pardeepshyoran.vimusic.utils.notificationPermissionRequestedKey
 import com.pardeepshyoran.vimusic.utils.preferences
+import com.pardeepshyoran.vimusic.utils.rememberPreference
+import com.pardeepshyoran.vimusic.utils.shouldAutoEnterPip
 import com.pardeepshyoran.vimusic.utils.shouldBePlaying
+import com.pardeepshyoran.vimusic.utils.shouldShowPipContent
+import com.pardeepshyoran.vimusic.utils.surfaceStyleKey
 import com.pardeepshyoran.vimusic.utils.thumbnailRoundnessKey
 import com.pardeepshyoran.vimusic.utils.useSystemFontKey
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
@@ -208,7 +221,9 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     }
 
     private var binder by mutableStateOf<PlayerService.Binder?>(null)
+    private var isServiceBound = false
     private var isInPipMode by mutableStateOf(false)
+    private var isDeviceLockedOrOff by mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -222,6 +237,38 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
     private val pipModeChangedListener = Consumer<PictureInPictureModeChangedInfo> { info ->
         isInPipMode = info.isInPictureInPictureMode
+        if (!info.isInPictureInPictureMode) {
+            ensureServiceBound()
+            updatePipParams()
+        }
+    }
+
+    private val screenLockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF, ACTION_SCREEN_LOCK_SUPPRESS_PIP -> {
+                    isDeviceLockedOrOff = true
+                    updatePipParams()
+                    if (isInPipMode) {
+                        runCatching { moveTaskToBack(true) }
+                            .onFailure { Log.w("MainActivity", "Failed to move PiP task to back on lock", it) }
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    val locked = isKeyguardLockedNow()
+                    isDeviceLockedOrOff = locked
+                    if (!locked) {
+                        PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                    }
+                    updatePipParams()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    isDeviceLockedOrOff = false
+                    PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                    updatePipParams()
+                }
+            }
+        }
     }
 
     private val pipActionReceiver = object : BroadcastReceiver() {
@@ -250,7 +297,45 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
     override fun onStart() {
         super.onStart()
-        bindService(intent<PlayerService>(), serviceConnection, Context.BIND_AUTO_CREATE)
+        ensureServiceBound()
+        isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
+        updatePipParams()
+    }
+
+    private fun ensureServiceBound() {
+        if (!isServiceBound) {
+            isServiceBound = bindService(
+                intent<PlayerService>(),
+                serviceConnection,
+                Context.BIND_AUTO_CREATE
+            )
+        }
+    }
+
+    private fun isScreenInteractiveNow(): Boolean {
+        val powerManager = ContextCompat.getSystemService(this, PowerManager::class.java)
+        return powerManager?.isInteractive != false
+    }
+
+    private fun isKeyguardLockedNow(): Boolean {
+        val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
+        return keyguardManager?.isKeyguardLocked == true
+    }
+
+    private fun isAutoPipAllowedNow(): Boolean {
+        val player = binder?.player
+        return shouldAutoEnterPip(
+            PipEligibilityInput(
+                supportsPip = supportsPip,
+                autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, DEFAULT_AUTO_PIP_ON_LEAVE),
+                hasMediaItem = player?.currentMediaItem != null,
+                shouldBePlaying = player?.shouldBePlaying == true,
+                isScreenInteractive = isScreenInteractiveNow(),
+                isKeyguardLocked = isKeyguardLockedNow() || isDeviceLockedOrOff,
+                isLockscreenPlayerActive = PipLockscreenCoordinator.isLockscreenPlayerActive.value,
+                isLockscreenLaunchPending = PipLockscreenCoordinator.isLockscreenLaunchPending.value,
+            )
+        )
     }
 
     @OptIn(ExperimentalFoundationApi::class, ExperimentalAnimationApi::class)
@@ -281,11 +366,26 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
+        val lockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(ACTION_SCREEN_LOCK_SUPPRESS_PIP)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenLockReceiver,
+            lockFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
+
         val launchedFromNotification = intent?.extras?.getBoolean("expandPlayerBottomSheet") == true
 
         setContent {
             val coroutineScope = rememberCoroutineScope()
             val isSystemInDarkTheme = isSystemInDarkTheme()
+            val surfaceStyle by rememberPreference(surfaceStyleKey, SurfaceStyle.Glass)
 
             var appearance by rememberSaveable(
                 isSystemInDarkTheme,
@@ -341,15 +441,16 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                             return@setBitmapListener
                         }
 
+                        bitmapListenerJob?.cancel()
                         bitmapListenerJob = coroutineScope.launch(Dispatchers.IO) {
                             dynamicColorPaletteOf(bitmap, isDark)?.let {
                                 withContext(Dispatchers.Main) {
                                     setSystemBarAppearance(it.isDark)
+                                    appearance = appearance.copy(
+                                        colorPalette = it,
+                                        typography = appearance.typography.copy(it.text)
+                                    )
                                 }
-                                appearance = appearance.copy(
-                                    colorPalette = it,
-                                    typography = appearance.typography.copy(it.text)
-                                )
                             }
                         }
                     }
@@ -462,7 +563,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
                 val playerBottomSheetState = rememberBottomSheetState(
                     dismissedBound = 0.dp,
-                    collapsedBound = Dimensions.collapsedPlayer + bottomDp,
+                    collapsedBound = Dimensions.collapsedPlayer + bottomDp + Dimensions.floatingPillBottomPadding,
                     expandedBound = maxHeight,
                 )
 
@@ -480,6 +581,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
                 CompositionLocalProvider(
                     LocalAppearance provides appearance,
+                    LocalSurfaceStyle provides surfaceStyle,
                     LocalIndication provides rememberThemeRipple(bounded = true),
                     LocalThemeRippleConfiguration provides rippleConfiguration,
                     LocalShimmerTheme provides shimmerTheme,
@@ -488,8 +590,15 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     LocalLayoutDirection provides LayoutDirection.Ltr,
                     LocalOnEnterPipMode provides (if (supportsPip) ::enterPipMode else null)
                 ) {
+                    val isLockscreenActive by PipLockscreenCoordinator.isLockscreenPlayerActive.collectAsState()
                     if (isInPipMode) {
-                        PipPlayer(binder = binder)
+                        PipPlayer(
+                            binder = binder,
+                            isSuppressed = !shouldShowPipContent(
+                                isDeviceLocked = isDeviceLockedOrOff,
+                                isLockscreenPlayerActive = isLockscreenActive
+                            )
+                        )
                     } else {
                         saveableStateHolder.SaveableStateProvider("main") {
                             Box(modifier = Modifier.fillMaxSize()) {
@@ -515,7 +624,8 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     }
                 }
 
-                DisposableEffect(binder?.player) {
+                val lockStateRevision by PipLockscreenCoordinator.lockStateRevision.collectAsState()
+                DisposableEffect(binder?.player, lockStateRevision) {
                     if (!supportsPip) {
                         return@DisposableEffect onDispose { }
                     }
@@ -743,23 +853,36 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S &&
-            supportsPip &&
-            preferences.getBoolean(autoPipOnLeaveKey, false) &&
-            binder?.player?.shouldBePlaying == true
+            isAutoPipAllowedNow()
         ) {
             enterPipMode()
         }
     }
 
     override fun onStop() {
-        unbindService(serviceConnection)
+        // Keep PlayerService bound while PiP is visible so RemoteActions remain responsive.
+        val stayingBoundForPip = isInPipMode &&
+            !isFinishing &&
+            !isDeviceLockedOrOff &&
+            !PipLockscreenCoordinator.isLockscreenPlayerActive.value
+        if (!stayingBoundForPip && isServiceBound) {
+            unbindService(serviceConnection)
+            isServiceBound = false
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (isServiceBound) {
+            runCatching { unbindService(serviceConnection) }
+                .onFailure { Log.w("MainActivity", "Failed to unbind player service", it) }
+            isServiceBound = false
+        }
         removeOnPictureInPictureModeChangedListener(pipModeChangedListener)
         runCatching { unregisterReceiver(pipActionReceiver) }
             .onFailure { Log.w("MainActivity", "Failed to unregister PiP action receiver", it) }
+        runCatching { unregisterReceiver(screenLockReceiver) }
+            .onFailure { Log.w("MainActivity", "Failed to unregister screen lock receiver", it) }
 
         if (!isChangingConfigurations) {
             persistMap.clear()
@@ -771,7 +894,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     @RequiresApi(Build.VERSION_CODES.O)
     private fun buildPipParams(
         shouldBePlaying: Boolean,
-        autoPipOnLeave: Boolean
+        autoEnterAllowed: Boolean
     ): PictureInPictureParams {
         val previousPendingIntent = PendingIntent.getBroadcast(
             this,
@@ -821,7 +944,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             .setActions(actions)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(autoPipOnLeave && shouldBePlaying)
+            builder.setAutoEnterEnabled(autoEnterAllowed)
         }
 
         return builder.build()
@@ -831,12 +954,21 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supportsPip) {
             return
         }
+        if (isDeviceLockedOrOff ||
+            isKeyguardLockedNow() ||
+            !isScreenInteractiveNow() ||
+            PipLockscreenCoordinator.isLockscreenPlayerActive.value ||
+            PipLockscreenCoordinator.isLockscreenLaunchPending.value
+        ) {
+            return
+        }
         val player = binder?.player ?: return
+        if (player.currentMediaItem == null) return
         runCatching {
             enterPictureInPictureMode(
                 buildPipParams(
                     shouldBePlaying = player.shouldBePlaying,
-                    autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, false)
+                    autoEnterAllowed = isAutoPipAllowedNow()
                 )
             )
         }.onFailure { Log.w("MainActivity", "Failed to enter picture-in-picture mode", it) }
@@ -847,12 +979,12 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             return
         }
         val shouldBePlaying = binder?.player?.shouldBePlaying == true
-        val autoPipOnLeave = preferences.getBoolean(autoPipOnLeaveKey, false)
+        val autoEnterAllowed = isAutoPipAllowedNow()
         runCatching {
             setPictureInPictureParams(
                 buildPipParams(
                     shouldBePlaying = shouldBePlaying,
-                    autoPipOnLeave = autoPipOnLeave
+                    autoEnterAllowed = autoEnterAllowed
                 )
             )
         }.onFailure { Log.w("MainActivity", "Failed to update picture-in-picture params", it) }

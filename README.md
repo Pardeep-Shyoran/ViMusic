@@ -51,18 +51,19 @@
 
 ### Playback, Queue & Discovery
 - Stream music and videos from YouTube Music with `NewPipeExtractor` + PoToken, OkHttp+Brotli, and an optional **HTTP/3** (`http3`) transport flavor
-- Quick Picks, related songs/albums/artists, and paginated playlists/albums
-- Offline audio chunk caching, background playback, skip silence, loudness normalization, sleep timer, and Android Auto support
-- In-player **Speed (`0.25x–2.50x`), Pitch (`0.50x–2.00x`, optional link-to-speed), and Volume Boost (`0%–200%`)** dialog with persisted settings and quick status badge
+- Quick Picks, **Trending Charts**, related songs/albums/artists, and paginated playlists/albums
+- **Offline downloads** (with selectable audio quality and foreground sync service) alongside automatic audio chunk caching, background playback, skip silence, loudness normalization, sleep timer, and Android Auto support
+- In-app **Equalizer** (`EqualizerDialog`) and **Speed (`0.25x–2.50x`), Pitch (`0.50x–2.00x`, optional link-to-speed), and Volume Boost (`0%–200%`)** dialog with persisted settings and quick status badge
+- **Now Playing home screen widget** with playback controls and artwork sync
 - Persistent, reorderable queue with **Radio suggestions**, **Auto-radio** toggle, optional horizontal swipe-to-remove, and one-tap **Add queue to playlist**
 
 ### Customization & Library
-- Dynamic (Monet/artwork), Light, Dark, and PureBlack (AMOLED) themes with configurable thumbnail roundness and system font support
-- Local playlist management, bookmarked artists and albums, and playlist imports
+- **Liquid Glass UI** (with Solid fallback toggle), Material Symbols Rounded icons, pull-to-refresh, and Dynamic (Monet/artwork), Light, Dark, and PureBlack (AMOLED) themes with configurable thumbnail roundness and system font support
+- **Listening Stats** screen, local playlist management (with M3U export), bookmarked artists and albums, and playlist imports
 - Open YouTube/YouTube Music links (`watch`, `playlist`, `channel`) directly in-app
-- Synchronized (KuGou) and fixed (YouTube Music) lyrics with in-app editing
-- SQLite database backup & restore
-- In-app **Check for updates** in `Settings → About` (checks GitHub Releases for new versions, shows release notes, and links directly to the release/APK download)
+- Synchronized (**LRCLIB** & KuGou) and fixed (YouTube Music) lyrics with in-app editing and per-track timing offset (`offsetMs`)
+- SQLite database & **Preferences JSON** backup & restore
+- In-app **Check for updates** in `Settings → About` (checks GitHub Releases for new versions, renders Markdown release notes, and links directly to the release/APK download)
 
 ### Build & Maintenance
 - Built with Java 17, AGP `9.5.3`, Kotlin `2.5.0`, `compileSdk = 37.1`, `targetSdk = 36`, Jetpack Compose BOM `2026.12.00`, Media3 `1.11.1`, Room `2.8.5`, OkHttp `5.5.1`, and Coil `3.7.0`
@@ -70,6 +71,13 @@
 
 ## What's New in Recent Updates
 
+- **v0.6.0 Offline Downloads, Liquid Glass UI, Equalizer, Charts, Stats & LRCLIB**:
+  - Redesigned the app with **Liquid Glass UI** (with Solid fallback toggle), **Material Symbols Rounded** icons, and pull-to-refresh across screens
+  - Added **Offline Downloads** with selectable download quality, Media3 foreground sync (`OfflineDownloadService`), and Android Auto offline browsing
+  - Added an in-app **Equalizer** dialog, redesigned **Sleep Timer** dialog, **Listening Stats** screen, **Trending Charts**, and a **Now Playing home screen widget**
+  - Added **LRCLIB** synchronized lyrics provider with per-track lyrics timing offset (Room schema **v25**: `Lyrics.offsetMs`)
+  - Added **Preferences backup & restore** with strict JSON type validation, **M3U playlist export**, and Markdown rendering for in-app release notes
+  - Hardened release metadata/docs and bumped app version to `v0.6.0` (`versionCode = 24`, `applicationId = com.pardeepshyoran.vimusic`)
 - **v0.5.9 Stack Upgrade, HTTP/3 Flavor, Security & Stability Hardening**:
   - Upgraded to AGP `9.5.3`, Kotlin `2.5.0`, `compileSdk = 37.1`, `targetSdk = 36`, Jetpack Compose BOM `2026.12.00`, Media3 `1.11.1`, Room `2.8.5`, OkHttp `5.5.1`, and Coil `3.7.0`
   - Migrated playback to `NewPipeExtractor` + PoToken, OkHttp+Brotli, and an optional **HTTP/3** (`http3`) build flavor alongside `standard`
@@ -113,6 +121,7 @@ Signed universal release APKs for this fork are published under [GitHub Releases
 - [**ViMusic (Upstream)**](https://github.com/vfsfitvnm/ViMusic): Original application and architecture created by `vfsfitvnm`.
 - [**haturatu/ViMusic**](https://github.com/haturatu/ViMusic): Inspiration for the Modern Player UI and wavy seekbar design.
 - [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor): Stream extraction and playback fallback resolution.
+- **LRCLIB**: Open-source synchronized lyrics provider.
 - **KuGou**: Synchronized lyrics provider.
 - [**YouTube-Internal-Clients**](https://github.com/zerodytrash/YouTube-Internal-Clients): A python script that discovers hidden YouTube API clients. Just a research project.
 - [**ionicons**](https://github.com/ionic-team/ionicons): Premium hand-crafted icons built by Ionic, for Ionic apps and web apps everywhere.

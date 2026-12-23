@@ -1,0 +1,5 @@
+* New Modern Player with Picture-in-Picture (PiP) and lockscreen player controls
+* Added equalizer, speed/pitch controls, and volume boost
+* Added offline downloads, listening stats, and trending charts
+* Redesigned with Liquid Glass UI (with Solid toggle), Material Symbols Rounded icons, and pull-to-refresh
+* Improved preferences backup parsing with strict type validation

@@ -13,6 +13,7 @@ import androidx.core.content.edit
 
 const val colorPaletteNameKey = "colorPaletteName"
 const val colorPaletteModeKey = "colorPaletteMode"
+const val surfaceStyleKey = "surfaceStyle"
 const val thumbnailRoundnessKey = "thumbnailRoundness"
 const val coilDiskCacheMaxSizeKey = "coilDiskCacheMaxSize"
 const val exoPlayerDiskCacheMaxSizeKey = "exoPlayerDiskCacheMaxSize"
@@ -59,6 +60,13 @@ const val fullScreenLockscreenPlayerKey = "fullScreenLockscreenPlayer"
 const val poTokenEnabledKey = "poTokenEnabled"
 const val http3EnabledKey = "http3Enabled"
 const val notificationPermissionRequestedKey = "notificationPermissionRequested"
+const val wifiAudioQualityKey = "wifiAudioQuality"
+const val mobileAudioQualityKey = "mobileAudioQuality"
+const val downloadAudioQualityKey = "downloadAudioQuality"
+const val preferredAudioCodecKey = "preferredAudioCodec"
+const val downloadOnMobileDataKey = "downloadOnMobileData"
+const val lyricsProviderOrderKey = "lyricsProviderOrder"
+const val trendingRegionKey = "trendingRegion"
 
 inline fun <reified T : Enum<T>> SharedPreferences.getEnum(
     key: String,

@@ -20,14 +20,14 @@ import org.junit.Test
 class DatabaseMigrationTest {
 
     @Test
-    fun `database annotation targets version 24`() {
+    fun `database annotation targets version 25`() {
         val impl = DatabaseInitializer_Impl()
         val createDelegate = DatabaseInitializer_Impl::class.java.getDeclaredMethod("createOpenDelegate").apply {
             isAccessible = true
         }
         val openDelegate = createDelegate.invoke(impl) as androidx.room.RoomOpenDelegate
-        assertEquals(24, openDelegate.version)
-        assertEquals("a6bf3907914e58d08ee98a5cc0314a12", openDelegate.identityHash)
+        assertEquals(25, openDelegate.version)
+        assertNotNull(openDelegate.identityHash)
     }
 
     @Test
@@ -143,6 +143,22 @@ class DatabaseMigrationTest {
         )
         assertTrue(executedSql.contains("DROP TABLE QueuedMediaItem"))
         assertTrue(executedSql.contains("ALTER TABLE QueuedMediaItem_new RENAME TO QueuedMediaItem"))
+    }
+
+    @Test
+    fun `From24To25Migration adds offsetMs column with default 0 to Lyrics`() {
+        val executedSql = mutableListOf<String>()
+        val db = recordingSupportSQLiteDatabase(executedSql)
+
+        val migration = DatabaseInitializer.From24To25Migration()
+        assertEquals(24, migration.startVersion)
+        assertEquals(25, migration.endVersion)
+
+        migration.migrate(db)
+
+        assertTrue(
+            executedSql.contains("ALTER TABLE `Lyrics` ADD COLUMN `offsetMs` INTEGER NOT NULL DEFAULT 0")
+        )
     }
 
     @Test

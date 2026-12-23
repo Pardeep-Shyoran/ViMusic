@@ -7,5 +7,11 @@ import kotlinx.serialization.Serializable
 data class BrowseBody(
     val context: Context = Context.DefaultWeb,
     val browseId: String,
-    val params: String? = null
-)
+    val params: String? = null,
+    val formData: FormData? = null,
+) {
+    @Serializable
+    data class FormData(
+        val selectedValues: List<String>,
+    )
+}

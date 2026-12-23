@@ -33,7 +33,7 @@ fun AnimatedPlayPauseButton(
     ) { isPlaying ->
         Image(
             painter = painterResource(if (isPlaying) R.drawable.pause else R.drawable.play),
-            contentDescription = null,
+            contentDescription = if (isPlaying) "Pause" else "Play",
             colorFilter = ColorFilter.tint(color),
             modifier = Modifier.fillMaxSize()
         )

@@ -96,15 +96,17 @@ fun HomeArtistList(
             ) {
                 Header(title = "Artists") {
                     HeaderIconButton(
-                        icon = R.drawable.text,
+                        icon = R.drawable.sort_by_alpha,
                         color = if (sortBy == ArtistSortBy.Name) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { sortBy = ArtistSortBy.Name }
+                        onClick = { sortBy = ArtistSortBy.Name },
+                        contentDescription = "Sort by name"
                     )
 
                     HeaderIconButton(
                         icon = R.drawable.time,
                         color = if (sortBy == ArtistSortBy.DateAdded) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { sortBy = ArtistSortBy.DateAdded }
+                        onClick = { sortBy = ArtistSortBy.DateAdded },
+                        contentDescription = "Sort by date added"
                     )
 
                     Spacer(
@@ -116,6 +118,7 @@ fun HomeArtistList(
                         icon = R.drawable.arrow_up,
                         color = colorPalette.text,
                         onClick = { sortOrder = !sortOrder },
+                        contentDescription = "Toggle sort order",
                         modifier = Modifier
                             .graphicsLayer { rotationZ = sortOrderIconRotation }
                     )

@@ -1,20 +1,10 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="512"
-    android:viewportHeight="512">
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:autoMirrored="true">
   <path
-      android:pathData="M352,144l112,0l0,112"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
-  <path
-      android:pathData="M48,368 L169.37,246.63a32,32 0,0 1,45.26 0l50.74,50.74a32,32 0,0 0,45.26 0L448,160"
-      android:strokeLineJoin="round"
-      android:strokeWidth="32"
-      android:fillColor="#00000000"
-      android:strokeColor="#000"
-      android:strokeLineCap="round"/>
+      android:fillColor="#FF000000"
+      android:pathData="M2.911,16.111L8.311,10.711A0.975,0.975 0 0,1 9.689,12.089L4.289,17.489A0.975,0.975 0 0,1 2.911,16.111ZM9.689,10.711L13.689,14.711A0.975,0.975 0 0,1 12.311,16.089L8.311,12.089A0.975,0.975 0 0,1 9.689,10.711ZM12.281,14.741L18.881,7.541A0.975,0.975 0 0,1 20.319,8.859L13.719,16.059A0.975,0.975 0 0,1 12.281,14.741ZM14.8,6.625L20.2,6.625A0.975,0.975 0 0,1 20.2,8.575L14.8,8.575A0.975,0.975 0 0,1 14.8,6.625ZM21.175,7.6L21.175,13A0.975,0.975 0 0,1 19.225,13L19.225,7.6A0.975,0.975 0 0,1 21.175,7.6Z"/>
 </vector>

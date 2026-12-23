@@ -28,6 +28,7 @@ import com.pardeepshyoran.vimusic.enums.ThumbnailRoundness
 import com.pardeepshyoran.vimusic.enums.WavySeekBarQuality
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
 import com.pardeepshyoran.vimusic.utils.applyFontPaddingKey
 import com.pardeepshyoran.vimusic.utils.colorPaletteModeKey
 import com.pardeepshyoran.vimusic.utils.colorPaletteNameKey
@@ -41,6 +42,7 @@ import com.pardeepshyoran.vimusic.utils.playerLayoutKey
 import com.pardeepshyoran.vimusic.utils.rememberPreference
 import com.pardeepshyoran.vimusic.utils.seekBarStyleKey
 import com.pardeepshyoran.vimusic.utils.showLikeKey
+import com.pardeepshyoran.vimusic.utils.surfaceStyleKey
 import com.pardeepshyoran.vimusic.utils.thumbnailRoundnessKey
 import com.pardeepshyoran.vimusic.utils.useSystemFontKey
 import com.pardeepshyoran.vimusic.utils.wavySeekBarQualityKey
@@ -52,6 +54,10 @@ fun AppearanceSettings() {
 
     var colorPaletteName by rememberPreference(colorPaletteNameKey, ColorPaletteName.Dynamic)
     var colorPaletteMode by rememberPreference(colorPaletteModeKey, ColorPaletteMode.System)
+    val (surfaceStyle, onSurfaceStyleChanged) = rememberPreference(
+        surfaceStyleKey,
+        SurfaceStyle.Glass
+    )
     var thumbnailRoundness by rememberPreference(
         thumbnailRoundnessKey,
         ThumbnailRoundness.Light
@@ -100,6 +106,13 @@ fun AppearanceSettings() {
             selectedValue = colorPaletteMode,
             isEnabled = colorPaletteName != ColorPaletteName.PureBlack,
             onValueSelected = { colorPaletteMode = it }
+        )
+
+        EnumValueSelectorSettingsEntry(
+            title = "Surface style",
+            selectedValue = surfaceStyle,
+            onValueSelected = onSurfaceStyleChanged,
+            valueText = { it.displayName }
         )
 
         SettingsGroupSpacer()

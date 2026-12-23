@@ -78,9 +78,17 @@ fun SearchScreen(
 
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
+                topIconContentDescription = "Back",
                 onTopIconButtonClick = pop,
                 tabIndex = tabIndex,
                 onTabChanged = onTabChanged,
+                activeIconFor = { index ->
+                    when (index) {
+                        0 -> R.drawable.globe
+                        1 -> R.drawable.library_filled
+                        else -> R.drawable.globe
+                    }
+                },
                 tabColumnContent = { Item ->
                     Item(0, "Online", R.drawable.globe)
                     Item(1, "Library", R.drawable.library)

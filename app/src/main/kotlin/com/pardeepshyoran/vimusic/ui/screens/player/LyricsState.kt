@@ -26,15 +26,19 @@ import com.pardeepshyoran.innertube.Innertube
 import com.pardeepshyoran.innertube.models.bodies.NextBody
 import com.pardeepshyoran.innertube.requests.lyrics
 import com.pardeepshyoran.kugou.KuGou
+import com.pardeepshyoran.lrclib.LrcLib
 import com.pardeepshyoran.vimusic.Database
 import com.pardeepshyoran.vimusic.LocalPlayerServiceBinder
+import com.pardeepshyoran.vimusic.enums.LyricsProviderOrder
 import com.pardeepshyoran.vimusic.internal
 import com.pardeepshyoran.vimusic.models.Lyrics
 import com.pardeepshyoran.vimusic.models.Song
 import com.pardeepshyoran.vimusic.queueDispatcher
 import com.pardeepshyoran.vimusic.utils.isShowingSynchronizedLyricsKey
+import com.pardeepshyoran.vimusic.utils.lyricsProviderOrderKey
 import com.pardeepshyoran.vimusic.utils.rememberPreference
 import com.pardeepshyoran.vimusic.utils.toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -50,6 +54,7 @@ class LyricsState(
     private val isErrorState: MutableState<Boolean>,
     private val unavailableFixedState: MutableState<Boolean>,
     private val unavailableSyncedState: MutableState<Boolean>,
+    private val syncedSourceLabelState: MutableState<String?>,
     private val coroutineScope: CoroutineScope,
     private val mediaMetadataProvider: () -> MediaMetadata,
     private val ensureSongInserted: () -> Unit,
@@ -57,6 +62,8 @@ class LyricsState(
 ) {
     val lyrics: Lyrics? by lyricsState
     var isShowingSynchronizedLyrics: Boolean by isShowingSynchronizedLyricsState
+    val offsetMs: Long get() = lyrics?.offsetMs ?: 0L
+    val syncedSourceLabel: String? by syncedSourceLabelState
     val text: String?
         get() = if (isShowingSynchronizedLyrics) {
             lyrics?.synced ?: if (unavailableSyncedState.value) "" else null
@@ -65,6 +72,28 @@ class LyricsState(
         }
     val isError: Boolean by isErrorState
     val isLoading: Boolean get() = text == null && !isError
+
+    fun updateOffsetMs(newOffsetMs: Long) {
+        val clamped = newOffsetMs.coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS)
+        val mediaMetadata = mediaMetadataProvider()
+        coroutineScope.launch(queueDispatcher) {
+            Database.internal.withTransaction {
+                ensureSongExists(mediaId, mediaMetadata, ensureSongInserted)
+                val updated = Database.updateLyricsOffset(mediaId, clamped)
+                if (updated == 0) {
+                    val latest = Database.lyricsOnce(mediaId)
+                    Database.upsert(
+                        Lyrics(
+                            songId = mediaId,
+                            fixed = latest?.fixed,
+                            synced = latest?.synced,
+                            offsetMs = clamped
+                        )
+                    )
+                }
+            }
+        }
+    }
 
     fun editLyrics(newText: String) {
         isErrorState.value = false
@@ -83,7 +112,8 @@ class LyricsState(
                     Lyrics(
                         songId = mediaId,
                         fixed = if (syncing) latest?.fixed else newText,
-                        synced = if (syncing) newText else latest?.synced
+                        synced = if (syncing) newText else latest?.synced,
+                        offsetMs = latest?.offsetMs ?: 0L
                     )
                 )
             }
@@ -95,6 +125,7 @@ class LyricsState(
         val syncing = isShowingSynchronizedLyrics
         if (syncing) {
             unavailableSyncedState.value = false
+            syncedSourceLabelState.value = null
         } else {
             unavailableFixedState.value = false
         }
@@ -115,14 +146,16 @@ class LyricsState(
                     val latest = Database.lyricsOnce(mediaId)
                     val newFixed = if (syncing) latest?.fixed else null
                     val newSynced = if (syncing) null else latest?.synced
-                    if (newFixed == null && newSynced == null) {
+                    val keepOffset = latest?.offsetMs ?: 0L
+                    if (newFixed == null && newSynced == null && keepOffset == 0L) {
                         Database.deleteLyrics(mediaId)
                     } else {
                         Database.upsert(
                             Lyrics(
                                 songId = mediaId,
                                 fixed = newFixed,
-                                synced = newSynced
+                                synced = newSynced,
+                                offsetMs = keepOffset
                             )
                         )
                     }
@@ -211,10 +244,12 @@ fun rememberLyricsState(
     ensureSongInserted: () -> Unit
 ): LyricsState {
     val isShowingSynchronizedLyricsState = rememberPreference(isShowingSynchronizedLyricsKey, false)
+    val lyricsProviderOrder by rememberPreference(lyricsProviderOrderKey, LyricsProviderOrder.LrcLibFirst)
     val lyricsState = remember(mediaId) { mutableStateOf<Lyrics?>(null) }
     val isErrorState = remember(mediaId) { mutableStateOf(false) }
     val unavailableFixedState = remember(mediaId) { mutableStateOf(false) }
     val unavailableSyncedState = remember(mediaId) { mutableStateOf(false) }
+    val syncedSourceLabelState = remember(mediaId) { mutableStateOf<String?>(null) }
     var refetchTrigger by remember(mediaId) { mutableStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -231,6 +266,7 @@ fun rememberLyricsState(
             isErrorState = isErrorState,
             unavailableFixedState = unavailableFixedState,
             unavailableSyncedState = unavailableSyncedState,
+            syncedSourceLabelState = syncedSourceLabelState,
             coroutineScope = coroutineScope,
             mediaMetadataProvider = { currentMediaMetadataProvider() },
             ensureSongInserted = { currentEnsureSongInserted() },
@@ -246,7 +282,7 @@ fun rememberLyricsState(
         }
     }
 
-    LaunchedEffect(mediaId, isActive, isShowingSynchronizedLyrics, refetchTrigger) {
+    LaunchedEffect(mediaId, isActive, isShowingSynchronizedLyrics, lyricsProviderOrder, refetchTrigger) {
         isErrorState.value = false
         if (!isActive) return@LaunchedEffect
 
@@ -284,41 +320,61 @@ fun rememberLyricsState(
                 }
 
                 val durationSeconds = if (duration != C.TIME_UNSET && duration > 0L) duration / 1000 else 0L
-                val result = KuGou.lyrics(
-                    artist = mediaMetadata.artist?.toString() ?: "",
-                    title = mediaMetadata.title?.toString() ?: "",
-                    duration = durationSeconds
+                val artist = mediaMetadata.artist?.toString().orEmpty()
+                val title = mediaMetadata.title?.toString().orEmpty()
+                val album = mediaMetadata.albumTitle?.toString()
+
+                val fetched = fetchSyncedLyricsWithFallback(
+                    providerOrder = lyricsProviderOrder,
+                    artist = artist,
+                    title = title,
+                    album = album,
+                    durationSeconds = durationSeconds,
                 )
 
-                if (result == null) {
+                val syncedText = fetched.syncedText
+                if (syncedText != null) {
                     withContext(Dispatchers.Main) {
-                        isErrorState.value = true
+                        syncedSourceLabelState.value = fetched.sourceLabel
+                    }
+                    withContext(queueDispatcher) {
+                        Database.internal.withTransaction {
+                            ensureSongExists(mediaId, mediaMetadata, currentEnsureSongInserted)
+                            val latest = Database.lyricsOnce(mediaId)
+                            Database.upsert(
+                                Lyrics(
+                                    songId = mediaId,
+                                    fixed = latest?.fixed ?: fetched.fallbackPlainText,
+                                    synced = syncedText,
+                                    offsetMs = latest?.offsetMs ?: 0L
+                                )
+                            )
+                        }
                     }
                 } else {
-                    result.onSuccess { syncedLyrics ->
-                        val syncedText = syncedLyrics?.value?.takeIf { it.isNotBlank() }
-                        if (syncedText != null) {
-                            withContext(queueDispatcher) {
-                                Database.internal.withTransaction {
-                                    ensureSongExists(mediaId, mediaMetadata, currentEnsureSongInserted)
-                                    val latest = Database.lyricsOnce(mediaId)
+                    if (fetched.fallbackPlainText != null) {
+                        withContext(queueDispatcher) {
+                            Database.internal.withTransaction {
+                                ensureSongExists(mediaId, mediaMetadata, currentEnsureSongInserted)
+                                val latest = Database.lyricsOnce(mediaId)
+                                if (latest?.fixed == null) {
                                     Database.upsert(
                                         Lyrics(
                                             songId = mediaId,
-                                            fixed = latest?.fixed,
-                                            synced = syncedText
+                                            fixed = fetched.fallbackPlainText,
+                                            synced = latest?.synced,
+                                            offsetMs = latest?.offsetMs ?: 0L
                                         )
                                     )
                                 }
                             }
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                unavailableSyncedState.value = true
-                            }
                         }
-                    }.onFailure {
-                        withContext(Dispatchers.Main) {
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (fetched.hadError) {
                             isErrorState.value = true
+                        } else {
+                            unavailableSyncedState.value = true
                         }
                     }
                 }
@@ -347,7 +403,8 @@ fun rememberLyricsState(
                                         Lyrics(
                                             songId = mediaId,
                                             fixed = fixedText,
-                                            synced = latest?.synced
+                                            synced = latest?.synced,
+                                            offsetMs = latest?.offsetMs ?: 0L
                                         )
                                     )
                                 }
@@ -374,6 +431,84 @@ fun rememberLyricsState(
     return state
 }
 
+private data class SyncedFetchOutcome(
+    val syncedText: String?,
+    val sourceLabel: String?,
+    val fallbackPlainText: String?,
+    val hadError: Boolean,
+)
+
+private suspend fun fetchSyncedLyricsWithFallback(
+    providerOrder: LyricsProviderOrder,
+    artist: String,
+    title: String,
+    album: String?,
+    durationSeconds: Long,
+): SyncedFetchOutcome {
+    var hadError = false
+    var fallbackPlain: String? = null
+
+    suspend fun tryLrcLib(): Pair<String, String>? {
+        val result = try {
+            LrcLib.lyrics(
+                artist = artist,
+                title = title,
+                durationSeconds = durationSeconds,
+                album = album,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            hadError = true
+            return null
+        }
+        val outcome = result?.getOrElse {
+            hadError = true
+            null
+        } ?: return null
+
+        if (fallbackPlain == null) {
+            fallbackPlain = outcome.plain?.takeIf { it.isNotBlank() }
+        }
+        val synced = outcome.synced?.takeIf { it.isNotBlank() } ?: return null
+        return synced to "LRCLIB"
+    }
+
+    suspend fun tryKuGou(): Pair<String, String>? {
+        val result = try {
+            KuGou.lyrics(
+                artist = artist,
+                title = title,
+                duration = durationSeconds,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            hadError = true
+            return null
+        }
+        val synced = result?.getOrElse {
+            hadError = true
+            null
+        }?.value?.takeIf { it.isNotBlank() } ?: return null
+        return synced to "KuGou"
+    }
+
+    val hit = when (providerOrder) {
+        LyricsProviderOrder.LrcLibFirst -> tryLrcLib() ?: tryKuGou()
+        LyricsProviderOrder.KuGouFirst -> tryKuGou() ?: tryLrcLib()
+    }
+
+    return SyncedFetchOutcome(
+        syncedText = hit?.first,
+        sourceLabel = hit?.second,
+        fallbackPlainText = fallbackPlain,
+        hadError = hit == null && hadError,
+    )
+}
+
+const val MIN_LYRICS_OFFSET_MS = -30_000L
+const val MAX_LYRICS_OFFSET_MS = 30_000L
 private const val MAX_DURATION_WAIT_ATTEMPTS = 50
 private const val DURATION_POLL_INTERVAL_MS = 100L
 

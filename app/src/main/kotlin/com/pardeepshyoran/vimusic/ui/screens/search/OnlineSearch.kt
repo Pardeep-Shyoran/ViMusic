@@ -34,7 +34,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.paint
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
@@ -123,9 +122,9 @@ fun OnlineSearch(
     }
 
     val rippleIndication = rememberThemeRipple(bounded = false)
-    val timeIconPainter = painterResource(R.drawable.time)
+    val historyIconPainter = painterResource(R.drawable.history)
     val closeIconPainter = painterResource(R.drawable.close)
-    val arrowForwardIconPainter = painterResource(R.drawable.arrow_forward)
+    val northWestIconPainter = painterResource(R.drawable.north_west)
 
     val focusRequester = remember {
         FocusRequester()
@@ -248,7 +247,7 @@ fun OnlineSearch(
                             .padding(horizontal = 8.dp)
                             .size(20.dp)
                             .paint(
-                                painter = timeIconPainter,
+                                painter = historyIconPainter,
                                 colorFilter = ColorFilter.tint(colorPalette.textDisabled)
                             )
                     )
@@ -263,7 +262,7 @@ fun OnlineSearch(
 
                     Image(
                         painter = closeIconPainter,
-                        contentDescription = null,
+                        contentDescription = "Remove from search history",
                         colorFilter = ColorFilter.tint(colorPalette.textDisabled),
                         modifier = Modifier
                             .clickable(
@@ -280,8 +279,8 @@ fun OnlineSearch(
                     )
 
                     Image(
-                        painter = arrowForwardIconPainter,
-                        contentDescription = null,
+                        painter = northWestIconPainter,
+                        contentDescription = "Use search query",
                         colorFilter = ColorFilter.tint(colorPalette.textDisabled),
                         modifier = Modifier
                             .clickable(
@@ -296,7 +295,6 @@ fun OnlineSearch(
                                     )
                                 }
                             )
-                            .rotate(225f)
                             .padding(horizontal = 8.dp)
                             .size(22.dp)
                     )
@@ -327,8 +325,8 @@ fun OnlineSearch(
                         )
 
                         Image(
-                            painter = arrowForwardIconPainter,
-                            contentDescription = null,
+                            painter = northWestIconPainter,
+                            contentDescription = "Use search query",
                             colorFilter = ColorFilter.tint(colorPalette.textDisabled),
                             modifier = Modifier
                                 .clickable(
@@ -343,7 +341,6 @@ fun OnlineSearch(
                                         )
                                     }
                                 )
-                                .rotate(225f)
                                 .padding(horizontal = 8.dp)
                                 .size(22.dp)
                         )

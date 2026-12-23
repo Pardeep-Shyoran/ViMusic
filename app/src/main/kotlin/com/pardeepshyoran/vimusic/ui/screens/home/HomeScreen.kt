@@ -24,7 +24,9 @@ import com.pardeepshyoran.vimusic.ui.screens.albumRoute
 import com.pardeepshyoran.vimusic.ui.screens.artistRoute
 import com.pardeepshyoran.vimusic.ui.screens.builtInPlaylistRoute
 import com.pardeepshyoran.vimusic.ui.screens.builtinplaylist.BuiltInPlaylistScreen
+import com.pardeepshyoran.vimusic.ui.screens.builtinplaylist.BuiltInPlaylistSongs
 import com.pardeepshyoran.vimusic.ui.screens.globalRoutes
+import com.pardeepshyoran.vimusic.ui.screens.listeningStatsRoute
 import com.pardeepshyoran.vimusic.ui.screens.localPlaylistRoute
 import com.pardeepshyoran.vimusic.ui.screens.localplaylist.LocalPlaylistScreen
 import com.pardeepshyoran.vimusic.ui.screens.playlistRoute
@@ -34,6 +36,7 @@ import com.pardeepshyoran.vimusic.ui.screens.searchRoute
 import com.pardeepshyoran.vimusic.ui.screens.searchresult.SearchResultScreen
 import com.pardeepshyoran.vimusic.ui.screens.settings.SettingsScreen
 import com.pardeepshyoran.vimusic.ui.screens.settingsRoute
+import com.pardeepshyoran.vimusic.ui.screens.stats.ListeningStatsScreen
 import com.pardeepshyoran.vimusic.utils.homeScreenTabIndexKey
 import com.pardeepshyoran.vimusic.utils.pauseSearchHistoryKey
 import com.pardeepshyoran.vimusic.utils.preferences
@@ -67,6 +70,10 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
 
         settingsRoute(this) {
             SettingsScreen()
+        }
+
+        listeningStatsRoute(this) {
+            ListeningStatsScreen(onBack = pop)
         }
 
         if (route == localPlaylistRoute) {
@@ -126,18 +133,34 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
                 homeScreenTabIndexKey,
                 defaultValue = 0
             )
+            val safeTabIndex = if (tabIndex in 0..6) tabIndex else 0
 
             Scaffold(
-                topIconButtonId = R.drawable.equalizer,
+                topIconButtonId = R.drawable.settings,
+                topIconContentDescription = "Settings",
                 onTopIconButtonClick = { settingsRoute() },
-                tabIndex = tabIndex,
+                tabIndex = safeTabIndex,
                 onTabChanged = onTabChanged,
+                activeIconFor = { index ->
+                    when (index) {
+                        0 -> R.drawable.sparkles_filled
+                        1 -> R.drawable.musical_notes
+                        2 -> R.drawable.playlist_filled
+                        3 -> R.drawable.person_filled
+                        4 -> R.drawable.disc_filled
+                        5 -> R.drawable.download_for_offline_filled
+                        6 -> R.drawable.trending
+                        else -> R.drawable.sparkles
+                    }
+                },
                 tabColumnContent = { Item ->
                     Item(0, "Quick picks", R.drawable.sparkles)
                     Item(1, "Songs", R.drawable.musical_notes)
                     Item(2, "Playlists", R.drawable.playlist)
                     Item(3, "Artists", R.drawable.person)
                     Item(4, "Albums", R.drawable.disc)
+                    Item(5, "Downloads", R.drawable.download_for_offline)
+                    Item(6, "Trending", R.drawable.trending)
                 }
             ) { currentTabIndex ->
                 saveableStateHolder.SaveableStateProvider(key = currentTabIndex) {
@@ -146,7 +169,9 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
                             onAlbumClick = { albumRoute(it) },
                             onArtistClick = { artistRoute(it) },
                             onPlaylistClick = { playlistRoute(it) },
-                            onSearchClick = { searchRoute("") }
+                            onSearchClick = { searchRoute("") },
+                            onStatsClick = { listeningStatsRoute() },
+                            onTrendingClick = { onTabChanged(6) }
                         )
 
                         1 -> HomeSongs(
@@ -166,6 +191,17 @@ fun HomeScreen(onPlaylistUrl: (String) -> Unit) {
 
                         4 -> HomeAlbums(
                             onAlbumClick = { albumRoute(it.id) },
+                            onSearchClick = { searchRoute("") }
+                        )
+
+                        5 -> BuiltInPlaylistSongs(
+                            builtInPlaylist = BuiltInPlaylist.Offline,
+                            titleOverride = "Downloads"
+                        )
+
+                        6 -> TrendingScreen(
+                            onArtistClick = { artistRoute(it) },
+                            onPlaylistClick = { playlistRoute(it) },
                             onSearchClick = { searchRoute("") }
                         )
                     }

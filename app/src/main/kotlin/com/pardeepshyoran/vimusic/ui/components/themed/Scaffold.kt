@@ -26,6 +26,8 @@ fun Scaffold(
     onTabChanged: (Int) -> Unit,
     tabColumnContent: @Composable ColumnScope.(@Composable (Int, String, Int) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    topIconContentDescription: String? = null,
+    activeIconFor: ((Int) -> Int)? = null,
     content: @Composable AnimatedVisibilityScope.(Int) -> Unit
 ) {
     val (colorPalette) = LocalAppearance.current
@@ -40,7 +42,9 @@ fun Scaffold(
             onTopIconButtonClick = onTopIconButtonClick,
             tabIndex = tabIndex,
             onTabIndexChanged = onTabChanged,
-            content = tabColumnContent
+            content = tabColumnContent,
+            topIconContentDescription = topIconContentDescription,
+            activeIconFor = activeIconFor
         )
 
         AnimatedContent(

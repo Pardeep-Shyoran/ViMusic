@@ -47,11 +47,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,10 +82,14 @@ import com.pardeepshyoran.vimusic.ui.components.themed.BaseMediaItemMenu
 import com.pardeepshyoran.vimusic.ui.components.themed.IconButton
 import com.pardeepshyoran.vimusic.ui.modifiers.onSwipe
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.collapsedPlayerProgressBar
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.elevatedPlayerBarSurface
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.px
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_PITCH
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_SPEED
@@ -91,6 +98,7 @@ import com.pardeepshyoran.vimusic.utils.forceSeekToNext
 import com.pardeepshyoran.vimusic.utils.forceSeekToPrevious
 import com.pardeepshyoran.vimusic.utils.formatPlaybackBadgeText
 import com.pardeepshyoran.vimusic.utils.horizontalSwipeToCloseKey
+import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid12
 import com.pardeepshyoran.vimusic.utils.isLandscape
 import com.pardeepshyoran.vimusic.utils.isPlaybackModified
 import com.pardeepshyoran.vimusic.utils.isShowingPrevButtonCollapsedKey
@@ -124,7 +132,7 @@ fun Player(
 ) {
     val menuState = LocalMenuState.current
 
-    val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
+    val (colorPalette, typography) = LocalAppearance.current
     val binder = LocalPlayerServiceBinder.current
 
     binder?.player ?: return
@@ -205,10 +213,15 @@ fun Player(
             binder.player.clearMediaItems()
         },
         collapsedContent = {
+            val pillShape = RoundedCornerShape(Dimensions.floatingPillCornerRadius)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontalBottomPaddingValues)
+                    .padding(horizontal = Dimensions.floatingPillHorizontalPadding)
+                    .padding(bottom = Dimensions.floatingPillBottomPadding)
                     .let {
                         if (horizontalSwipeToClose) {
                             it.onSwipe(
@@ -224,31 +237,39 @@ fun Player(
                             it
                         }
                     }
-                    .fillMaxSize()
-                    .clip(shape)
-                    .background(colorPalette.background1)
+                    .glassSurface(
+                        shape = pillShape,
+                        elevation = GlassElevation.Elevated,
+                        solidColor = colorPalette.background1,
+                        topEdgeOnly = false,
+                        fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.92f else 0.90f
+                    )
                     .drawBehind {
-                        val width = (size.width * (positionAndDuration.first.toFloat() / positionAndDuration.second.absoluteValue))
+                        val progressFraction = (positionAndDuration.first.toFloat() / positionAndDuration.second.absoluteValue)
                             .takeIf { it.isFinite() }
-                            ?.coerceIn(0f, size.width)
+                            ?.coerceIn(0f, 1f)
                             ?: 0f
+                        val fillWidth = size.width * progressFraction
 
-                        drawRect(
-                            color = colorPalette.collapsedPlayerProgressBar,
-                            topLeft = Offset.Zero,
-                            size = Size(
-                                width = width,
-                                height = size.height
+                        // Classic full-height tinted progress fill (clipped inside capsule)
+                        if (fillWidth > 0f) {
+                            drawRect(
+                                color = colorPalette.collapsedPlayerProgressBar,
+                                topLeft = Offset.Zero,
+                                size = Size(width = fillWidth, height = size.height)
                             )
-                        )
+                            if (fillWidth < size.width) {
+                                drawLine(
+                                    color = Color.White.copy(alpha = if (colorPalette.isDark) 0.14f else 0.35f),
+                                    start = Offset(fillWidth, 0f),
+                                    end = Offset(fillWidth, size.height),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+                        }
                     }
-                    .padding(horizontalBottomPaddingValues)
+                    .padding(start = 8.dp, end = 12.dp)
             ) {
-                Spacer(
-                    modifier = Modifier
-                        .width(2.dp)
-                )
-
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -259,7 +280,7 @@ fun Player(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .clip(thumbnailShape)
+                            .clip(CircleShape)
                             .size(48.dp)
                     )
                 }
@@ -312,6 +333,7 @@ fun Player(
                             icon = R.drawable.play_skip_back,
                             color = colorPalette.text,
                             onClick = { binder.player.forceSeekToPrevious() },
+                            contentDescription = "Previous",
                             modifier = Modifier
                                 .padding(horizontal = 4.dp, vertical = 8.dp)
                                 .size(20.dp)
@@ -350,16 +372,12 @@ fun Player(
                         icon = R.drawable.play_skip_forward,
                         color = colorPalette.text,
                         onClick = binder.player::forceSeekToNext,
+                        contentDescription = "Next",
                         modifier = Modifier
                             .padding(horizontal = 4.dp, vertical = 8.dp)
                             .size(20.dp)
                     )
                 }
-
-                Spacer(
-                    modifier = Modifier
-                        .width(2.dp)
-                )
             }
         }
     ) {
@@ -375,23 +393,29 @@ fun Player(
             mutableStateOf(false)
         }
 
+        var isShowingSleepTimerDialog by rememberSaveable {
+            mutableStateOf(false)
+        }
+
+        var isShowingEqualizerDialog by rememberSaveable {
+            mutableStateOf(false)
+        }
+
         var isShowingStatsForNerds by rememberSaveable {
             mutableStateOf(false)
         }
 
         val playerBottomSheetState = rememberBottomSheetState(
-            64.dp + horizontalBottomPaddingValues.calculateBottomPadding(),
+            Dimensions.collapsedPlayer + horizontalBottomPaddingValues.calculateBottomPadding() + Dimensions.floatingPillBottomPadding,
             layoutState.expandedBound
         )
 
+        val glassEnabled = isGlassSurface
+        val artworkUri = mediaItem.mediaMetadata.artworkUri
+        val useAmbientBackdrop = glassEnabled && artworkUri != null && isAtLeastAndroid12
+
         val containerModifier = Modifier
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    0.5f to colorPalette.background1,
-                    1f to colorPalette.background0
-                )
-            )
+            .fillMaxSize()
             .padding(
                 windowInsets
                     .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
@@ -426,54 +450,112 @@ fun Player(
             )
         }
 
-        if (isLandscape) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = containerModifier
-                    .padding(top = 32.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .let { mod ->
+                    if (useAmbientBackdrop) {
+                        mod.background(colorPalette.background0)
+                    } else {
+                        mod.background(
+                            Brush.verticalGradient(
+                                0.5f to colorPalette.background1,
+                                1f to colorPalette.background0
+                            )
+                        )
+                    }
+                }
+        ) {
+            if (useAmbientBackdrop) {
+                AsyncImage(
+                    model = artworkUri.thumbnail(512),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .weight(0.66f)
-                        .padding(bottom = 16.dp)
-                ) {
-                    thumbnailContent(
-                        Modifier
-                            .padding(horizontal = 16.dp)
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.15f
+                            scaleY = 1.15f
+                        }
+                        .let { mod ->
+                            if (isAtLeastAndroid12) mod.blur(48.dp) else mod
+                        }
+                )
+
+                val scrimBrush = when {
+                    colorPalette === PureBlackColorPalette -> Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.72f),
+                        1f to Color.Black.copy(alpha = 0.94f)
+                    )
+
+                    colorPalette.isDark -> Brush.verticalGradient(
+                        0f to colorPalette.background0.copy(alpha = 0.62f),
+                        1f to colorPalette.background0.copy(alpha = 0.90f)
+                    )
+
+                    else -> Brush.verticalGradient(
+                        0f to colorPalette.background0.copy(alpha = 0.65f),
+                        1f to colorPalette.background0.copy(alpha = 0.88f)
                     )
                 }
 
-                controlsContent(
-                    Modifier
-                        .padding(vertical = 8.dp)
-                        .fillMaxHeight()
-                        .weight(1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scrimBrush)
                 )
             }
-        } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = containerModifier
-                    .padding(top = 54.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1.25f)
+
+            if (isLandscape) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = containerModifier
+                        .padding(top = 32.dp)
                 ) {
-                    thumbnailContent(
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(0.66f)
+                            .padding(bottom = 16.dp)
+                    ) {
+                        thumbnailContent(
+                            Modifier
+                                .padding(horizontal = 16.dp)
+                        )
+                    }
+
+                    controlsContent(
                         Modifier
-                            .padding(horizontal = 32.dp, vertical = 8.dp)
+                            .padding(vertical = 8.dp)
+                            .fillMaxHeight()
+                            .weight(1f)
                     )
                 }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = containerModifier
+                        .padding(top = 54.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1.25f)
+                    ) {
+                        thumbnailContent(
+                            Modifier
+                                .padding(horizontal = 32.dp, vertical = 8.dp)
+                        )
+                    }
 
-                controlsContent(
-                    Modifier
-                        .padding(vertical = 8.dp)
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                    controlsContent(
+                        Modifier
+                            .padding(vertical = 8.dp)
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             }
         }
 
@@ -487,6 +569,7 @@ fun Player(
                         icon = R.drawable.infinite,
                         color = if (trackLoopEnabled) colorPalette.text else colorPalette.textDisabled,
                         onClick = { trackLoopEnabled = !trackLoopEnabled },
+                        contentDescription = "Repeat track",
                         modifier = Modifier
                             .padding(vertical = 8.dp)
                             .size(20.dp)
@@ -508,9 +591,12 @@ fun Player(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .widthIn(max = 96.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .glassSurface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    elevation = GlassElevation.Subtle,
+                                    solidColor = colorPalette.elevatedPlayerBarSurface
+                                )
                                 .clickable { isShowingPlaybackSettingsDialog = true }
-                                .background(colorPalette.elevatedPlayerBarSurface)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -526,10 +612,13 @@ fun Player(
                                     binder = binder,
                                     onShowLyrics = { isShowingLyricsDialog = true },
                                     onShowPlaybackSettings = { isShowingPlaybackSettingsDialog = true },
+                                    onShowSleepTimer = { isShowingSleepTimerDialog = true },
+                                    onShowEqualizer = { isShowingEqualizerDialog = true },
                                     onEnterPipMode = onEnterPipMode
                                 )
                             }
                         },
+                        contentDescription = "More options",
                         modifier = Modifier
                             .padding(vertical = 8.dp)
                             .size(20.dp)
@@ -555,6 +644,36 @@ fun Player(
                 onDismiss = { isShowingPlaybackSettingsDialog = false }
             )
         }
+
+        if (isShowingSleepTimerDialog) {
+            SleepTimerDialog(
+                onDismiss = { isShowingSleepTimerDialog = false }
+            )
+        }
+
+        if (isShowingEqualizerDialog) {
+            val eqContext = LocalContext.current
+            val systemEqLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) { }
+            EqualizerDialog(
+                onDismiss = { isShowingEqualizerDialog = false },
+                equalizerManager = binder.equalizerManager,
+                onOpenSystemEqualizer = {
+                    try {
+                        systemEqLauncher.launch(
+                            Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, binder.player.audioSessionId)
+                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, eqContext.packageName)
+                                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                            }
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        eqContext.toast("Couldn't find an application to equalize audio")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -567,13 +686,10 @@ private fun PlayerMenu(
     onDismiss: () -> Unit,
     onShowLyrics: () -> Unit,
     onShowPlaybackSettings: () -> Unit,
+    onShowSleepTimer: () -> Unit,
+    onShowEqualizer: () -> Unit,
     onEnterPipMode: (() -> Unit)?
 ) {
-    val context = LocalContext.current
-
-    val activityResultLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
-
     BaseMediaItemMenu(
         mediaItem = mediaItem,
         onStartRadio = {
@@ -581,20 +697,8 @@ private fun PlayerMenu(
             binder.player.seamlessPlay(mediaItem)
             binder.setupRadio(NavigationEndpoint.Endpoint.Watch(videoId = mediaItem.mediaId))
         },
-        onGoToEqualizer = {
-            try {
-                activityResultLauncher.launch(
-                    Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, binder.player.audioSessionId)
-                        putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                        putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                    }
-                )
-            } catch (e: ActivityNotFoundException) {
-                context.toast("Couldn't find an application to equalize audio")
-            }
-        },
-        onShowSleepTimer = {},
+        onGoToEqualizer = onShowEqualizer,
+        onShowSleepTimer = onShowSleepTimer,
         onShowLyrics = onShowLyrics,
         onShowPlaybackSettings = onShowPlaybackSettings,
         onEnterPipMode = onEnterPipMode,

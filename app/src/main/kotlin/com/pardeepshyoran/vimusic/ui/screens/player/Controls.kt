@@ -10,7 +10,6 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -39,7 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -60,9 +58,11 @@ import com.pardeepshyoran.vimusic.ui.components.SeekBar
 import com.pardeepshyoran.vimusic.ui.components.themed.BigIconButton
 import com.pardeepshyoran.vimusic.ui.components.themed.IconButton
 import com.pardeepshyoran.vimusic.ui.screens.artistRoute
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.favoritesIcon
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.utils.bold
 import com.pardeepshyoran.vimusic.utils.forceSeekToNext
 import com.pardeepshyoran.vimusic.utils.forceSeekToPrevious
@@ -236,8 +236,9 @@ private fun ClassicControls(
         ) {
             IconButton(
                 icon = if (likedAt == null) R.drawable.heart_outline else R.drawable.heart,
-                color = colorPalette.favoritesIcon,
+                color = if (likedAt == null) colorPalette.text else colorPalette.favoritesIcon,
                 onClick = onToggleLike,
+                contentDescription = if (likedAt == null) "Like" else "Unlike",
                 modifier = Modifier
                     .weight(1f)
                     .size(24.dp)
@@ -247,6 +248,7 @@ private fun ClassicControls(
                 icon = R.drawable.play_skip_back,
                 color = colorPalette.text,
                 onClick = player::forceSeekToPrevious,
+                contentDescription = "Previous",
                 modifier = Modifier
                     .weight(1f)
                     .size(24.dp)
@@ -256,9 +258,12 @@ private fun ClassicControls(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(playButtonRadius))
+                    .glassSurface(
+                        shape = RoundedCornerShape(playButtonRadius),
+                        elevation = GlassElevation.Elevated,
+                        solidColor = colorPalette.elevatedBackground2
+                    )
                     .clickable(onClick = onTogglePlayPause)
-                    .background(colorPalette.elevatedBackground2)
                     .size(64.dp)
             ) {
                 AnimatedPlayPauseButton(
@@ -276,6 +281,7 @@ private fun ClassicControls(
                 icon = R.drawable.play_skip_forward,
                 color = colorPalette.text,
                 onClick = player::forceSeekToNext,
+                contentDescription = "Next",
                 modifier = Modifier
                     .weight(1f)
                     .size(24.dp)
@@ -285,6 +291,7 @@ private fun ClassicControls(
                 icon = R.drawable.infinite,
                 color = if (trackLoopEnabled) colorPalette.text else colorPalette.textDisabled,
                 onClick = onToggleTrackLoop,
+                contentDescription = "Repeat track",
                 modifier = Modifier
                     .weight(1f)
                     .size(24.dp)
@@ -317,6 +324,7 @@ private fun ModernControls(
         SkipButton(
             iconId = R.drawable.play_skip_back,
             onClick = player::forceSeekToPrevious,
+            contentDescription = "Previous",
             offsetOnPress = -DefaultOffset,
             modifier = Modifier.weight(1f)
         )
@@ -327,6 +335,7 @@ private fun ModernControls(
             iconId = if (likedAt == null) R.drawable.heart_outline else R.drawable.heart,
             contentColor = if (likedAt == null) colorPalette.text else colorPalette.favoritesIcon,
             onClick = onToggleLike,
+            contentDescription = if (likedAt == null) "Like" else "Unlike",
             modifier = Modifier.weight(1f)
         )
     }
@@ -366,6 +375,7 @@ private fun ModernControls(
             SkipButton(
                 iconId = R.drawable.play_skip_forward,
                 onClick = player::forceSeekToNext,
+                contentDescription = "Next",
                 offsetOnPress = DefaultOffset,
                 modifier = Modifier.weight(1f)
             )
@@ -394,6 +404,7 @@ private fun SkipButton(
     @DrawableRes iconId: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     offsetOnPress: Dp = DefaultOffset
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -405,6 +416,7 @@ private fun SkipButton(
 
     BigIconButton(
         iconId = iconId,
+        contentDescription = contentDescription,
         modifier = modifier
             .clickable(
                 interactionSource = interactionSource,
@@ -428,9 +440,12 @@ private fun PlayButton(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(radius))
+            .glassSurface(
+                shape = RoundedCornerShape(radius),
+                elevation = GlassElevation.Accent,
+                solidColor = colorPalette.accent
+            )
             .clickable(onClick = onClick)
-            .background(colorPalette.accent)
     ) {
         AnimatedPlayPauseButton(
             playing = shouldBePlaying,

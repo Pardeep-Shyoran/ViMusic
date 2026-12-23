@@ -13,6 +13,7 @@ object Dimensions {
     val navigationRailWidth = 64.dp
     val navigationRailWidthLandscape = 128.dp
     val navigationRailIconOffset = 6.dp
+    val navigationRailIconSize = 16.dp
     val headerHeight = 140.dp
 
     object thumbnails {
@@ -31,6 +32,9 @@ object Dimensions {
     }
 
     val collapsedPlayer = 64.dp
+    val floatingPillCornerRadius = 32.dp
+    val floatingPillHorizontalPadding = 12.dp
+    val floatingPillBottomPadding = 8.dp
 }
 
 inline val Dp.px: Int

@@ -29,7 +29,7 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install "platform-tools" "platforms;android-37.1"
       - name: Run tests, lint & build Debug APKs
-        run: ./gradlew :innertube:test :kugou:test :app:testStandardDebugUnitTest :app:testHttp3DebugUnitTest :app:assembleStandardDebug :app:assembleHttp3Debug :app:lintStandardDebug
+        run: ./gradlew :innertube:test :kugou:test :lrclib:test :app:testStandardDebugUnitTest :app:testHttp3DebugUnitTest :app:assembleStandardDebug :app:assembleHttp3Debug :app:lintStandardDebug
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:

@@ -11,6 +11,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -55,6 +56,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -133,10 +135,15 @@ import com.pardeepshyoran.vimusic.ui.modifiers.onSwipe
 import com.pardeepshyoran.vimusic.ui.styling.Appearance
 import com.pardeepshyoran.vimusic.ui.styling.DefaultDarkColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
+import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalSurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.LocalThemeRippleConfiguration
 import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
+import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.dynamicColorPaletteOf
+import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.rememberThemeRipple
 import com.pardeepshyoran.vimusic.ui.styling.themeRippleConfiguration
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
@@ -145,6 +152,7 @@ import com.pardeepshyoran.vimusic.ui.styling.onOverlay
 import com.pardeepshyoran.vimusic.ui.styling.px
 import com.pardeepshyoran.vimusic.ui.styling.typographyOf
 import com.pardeepshyoran.vimusic.utils.DisposableListener
+import com.pardeepshyoran.vimusic.utils.PipLockscreenCoordinator
 import com.pardeepshyoran.vimusic.utils.applyFontPaddingKey
 import com.pardeepshyoran.vimusic.utils.bold
 import com.pardeepshyoran.vimusic.utils.color
@@ -165,6 +173,7 @@ import com.pardeepshyoran.vimusic.utils.seekBarStyleKey
 import com.pardeepshyoran.vimusic.utils.semiBold
 import com.pardeepshyoran.vimusic.utils.shouldBePlaying
 import com.pardeepshyoran.vimusic.utils.shuffleQueue
+import com.pardeepshyoran.vimusic.utils.surfaceStyleKey
 import com.pardeepshyoran.vimusic.utils.thumbnail
 import com.pardeepshyoran.vimusic.utils.thumbnailRoundnessKey
 import com.pardeepshyoran.vimusic.utils.trackLoopEnabledKey
@@ -195,6 +204,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
     private val userPresentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             if (intent?.action == Intent.ACTION_USER_PRESENT) {
+                PipLockscreenCoordinator.setLockscreenPlayerActive(false)
                 finish()
             }
         }
@@ -202,11 +212,24 @@ class LockscreenPlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        PipLockscreenCoordinator.setLockscreenPlayerActive(true)
         isServiceBound = bindService(
             intent<PlayerService>(),
             serviceConnection,
             Context.BIND_AUTO_CREATE
         )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val powerManager = ContextCompat.getSystemService(this, PowerManager::class.java)
+        val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
+        // Only auto-finish if the screen is actually awake AND unlocked (ACTION_SCREEN_OFF can
+        // launch before KeyguardManager.isKeyguardLocked flips to true on some OEM ROMs).
+        if (powerManager?.isInteractive == true && keyguardManager?.isKeyguardLocked == false) {
+            PipLockscreenCoordinator.setLockscreenPlayerActive(false)
+            finish()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -232,6 +255,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
 
         setContent {
             val context = LocalContext.current
+            val surfaceStyle by rememberPreference(surfaceStyleKey, SurfaceStyle.Glass)
             var colorPaletteName by rememberPreference(colorPaletteNameKey, ColorPaletteName.Dynamic)
             var appearance by remember {
                 with(preferences) {
@@ -292,6 +316,13 @@ class LockscreenPlayerActivity : ComponentActivity() {
             }
             var shouldBePlaying by remember(player) {
                 mutableStateOf(player?.shouldBePlaying == true)
+            }
+
+            LaunchedEffect(binder, currentMediaItem) {
+                if (binder != null && currentMediaItem == null) {
+                    PipLockscreenCoordinator.setLockscreenPlayerActive(false)
+                    finish()
+                }
             }
 
             if (player != null) {
@@ -369,6 +400,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalAppearance provides appearance,
+                LocalSurfaceStyle provides surfaceStyle,
                 LocalIndication provides rememberThemeRipple(bounded = true),
                 LocalThemeRippleConfiguration provides rippleConfiguration,
                 LocalShimmerTheme provides shimmerTheme,
@@ -395,6 +427,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        PipLockscreenCoordinator.setLockscreenPlayerActive(false)
         if (isServiceBound) {
             unbindService(serviceConnection)
             isServiceBound = false
@@ -404,6 +437,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        PipLockscreenCoordinator.setLockscreenPlayerActive(false)
         if (isUserPresentReceiverRegistered) {
             runCatching { unregisterReceiver(userPresentReceiver) }
                 .onFailure {
@@ -421,11 +455,13 @@ class LockscreenPlayerActivity : ComponentActivity() {
                 this,
                 object : KeyguardManager.KeyguardDismissCallback() {
                     override fun onDismissSucceeded() {
+                        PipLockscreenCoordinator.setLockscreenPlayerActive(false)
                         finish()
                     }
                 }
             )
         } else {
+            PipLockscreenCoordinator.setLockscreenPlayerActive(false)
             finish()
         }
     }
@@ -776,9 +812,12 @@ private fun LockscreenPlayerContent(
                         modifier = Modifier
                             .height(64.dp)
                             .weight(4f)
-                            .clip(RoundedCornerShape(playButtonRadius))
+                            .glassSurface(
+                                shape = RoundedCornerShape(playButtonRadius),
+                                elevation = GlassElevation.Accent,
+                                solidColor = colorPalette.accent
+                            )
                             .clickable(onClick = onTogglePlayPause)
-                            .background(colorPalette.accent)
                     ) {
                         AnimatedPlayPauseButton(
                             playing = shouldBePlaying,
@@ -792,6 +831,7 @@ private fun LockscreenPlayerContent(
                     LockscreenSkipButton(
                         iconId = R.drawable.play_skip_forward,
                         onClick = player::forceSeekToNext,
+                        contentDescription = "Next",
                         offsetOnPress = 24.dp,
                         modifier = Modifier.weight(1f)
                     )
@@ -805,6 +845,7 @@ private fun LockscreenPlayerContent(
                     LockscreenSkipButton(
                         iconId = R.drawable.play_skip_back,
                         onClick = player::forceSeekToPrevious,
+                        contentDescription = "Previous",
                         offsetOnPress = (-24).dp,
                         modifier = Modifier.weight(1f)
                     )
@@ -840,21 +881,32 @@ private fun LockscreenPlayerContent(
                 }
 
                 val inactiveIconColor = colorPalette.textSecondary.copy(alpha = 0.72f)
+                val glassEnabled = isGlassSurface
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .glassSurface(
+                            shape = RoundedCornerShape(28.dp),
+                            elevation = GlassElevation.Default,
+                            solidColor = null,
+                            enabled = glassEnabled
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.weight(1f)
                     ) {
                         IconButton(
-                            icon = R.drawable.playlist,
+                            icon = R.drawable.queue_music,
                             color = if (isShowingQueue) colorPalette.accent else inactiveIconColor,
                             onClick = { isShowingQueue = !isShowingQueue },
+                            contentDescription = if (isShowingQueue) "Hide queue" else "Show queue",
                             modifier = Modifier
                                 .padding(6.dp)
-                                .size(16.dp)
+                                .size(20.dp)
                         )
                     }
 
@@ -866,9 +918,10 @@ private fun LockscreenPlayerContent(
                             icon = if (likedAt == null) R.drawable.heart_outline else R.drawable.heart,
                             color = if (likedAt == null) inactiveIconColor else colorPalette.favoritesIcon,
                             onClick = toggleLike,
+                            contentDescription = if (likedAt == null) "Like" else "Unlike",
                             modifier = Modifier
                                 .padding(6.dp)
-                                .size(16.dp)
+                                .size(20.dp)
                         )
                     }
 
@@ -880,9 +933,10 @@ private fun LockscreenPlayerContent(
                             icon = R.drawable.infinite,
                             color = if (trackLoopEnabled) colorPalette.accent else inactiveIconColor,
                             onClick = { trackLoopEnabled = !trackLoopEnabled },
+                            contentDescription = "Repeat track",
                             modifier = Modifier
                                 .padding(6.dp)
-                                .size(16.dp)
+                                .size(20.dp)
                         )
                     }
 
@@ -899,9 +953,10 @@ private fun LockscreenPlayerContent(
                                     player.shuffleQueue()
                                 }
                             },
+                            contentDescription = "Shuffle queue",
                             modifier = Modifier
                                 .padding(6.dp)
-                                .size(16.dp)
+                                .size(20.dp)
                         )
                     }
 
@@ -910,12 +965,13 @@ private fun LockscreenPlayerContent(
                         modifier = Modifier.weight(1f)
                     ) {
                         IconButton(
-                            icon = R.drawable.text,
+                            icon = R.drawable.lyrics,
                             color = if (isShowingLyrics) colorPalette.accent else inactiveIconColor,
                             onClick = { isShowingLyrics = !isShowingLyrics },
+                            contentDescription = if (isShowingLyrics) "Hide lyrics" else "Show lyrics",
                             modifier = Modifier
                                 .padding(6.dp)
-                                .size(16.dp)
+                                .size(20.dp)
                         )
                     }
                 }
@@ -1005,6 +1061,7 @@ private fun LockscreenSkipButton(
     @DrawableRes iconId: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     offsetOnPress: Dp = 24.dp
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1016,6 +1073,7 @@ private fun LockscreenSkipButton(
 
     BigIconButton(
         iconId = iconId,
+        contentDescription = contentDescription,
         modifier = modifier
             .clickable(
                 interactionSource = interactionSource,
@@ -1074,8 +1132,12 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
                 )
                 .fillMaxWidth()
                 .fillMaxHeight(if (isLandscape) 0.85f else 0.68f)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(colorPalette.elevatedBackground2)
+                .glassSurface(
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    elevation = GlassElevation.Elevated,
+                    solidColor = colorPalette.elevatedBackground2,
+                    topEdgeOnly = true
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1096,9 +1158,10 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
                 )
 
                 IconButton(
-                    icon = R.drawable.close,
+                    icon = R.drawable.chevron_down,
                     color = colorPalette.text,
                     onClick = onDismiss,
+                    contentDescription = "Close queue",
                     modifier = Modifier
                         .padding(4.dp)
                         .size(20.dp)
@@ -1146,7 +1209,7 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
                                             painter = painterResource(R.drawable.play),
                                             contentDescription = null,
                                             colorFilter = ColorFilter.tint(colorPalette.onOverlay),
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }

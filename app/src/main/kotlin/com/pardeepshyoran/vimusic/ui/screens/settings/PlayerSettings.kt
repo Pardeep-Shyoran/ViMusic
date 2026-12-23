@@ -28,29 +28,39 @@ import androidx.media3.common.util.UnstableApi
 import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.LocalPlayerServiceBinder
+import com.pardeepshyoran.vimusic.enums.AudioCodec
+import com.pardeepshyoran.vimusic.enums.AudioQuality
+import com.pardeepshyoran.vimusic.enums.LyricsProviderOrder
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
+import com.pardeepshyoran.vimusic.ui.screens.player.EqualizerDialog
 import com.pardeepshyoran.vimusic.ui.screens.player.PlaybackSettingsDialog
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.utils.DEFAULT_AUTO_PIP_ON_LEAVE
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_PITCH
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_SPEED
 import com.pardeepshyoran.vimusic.utils.MIN_VOLUME_BOOST_MB
 import com.pardeepshyoran.vimusic.utils.autoPipOnLeaveKey
+import com.pardeepshyoran.vimusic.utils.downloadAudioQualityKey
 import com.pardeepshyoran.vimusic.utils.formatPlaybackBadgeText
 import com.pardeepshyoran.vimusic.utils.http3EnabledKey
 import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid6
 import com.pardeepshyoran.vimusic.utils.isAtLeastAndroid8
 import com.pardeepshyoran.vimusic.utils.isPlaybackModified
+import com.pardeepshyoran.vimusic.utils.lyricsProviderOrderKey
+import com.pardeepshyoran.vimusic.utils.mobileAudioQualityKey
 import com.pardeepshyoran.vimusic.utils.persistentQueueKey
 import com.pardeepshyoran.vimusic.utils.pipShowLyricsKey
 import com.pardeepshyoran.vimusic.utils.playbackPitchKey
 import com.pardeepshyoran.vimusic.utils.playbackSpeedKey
 import com.pardeepshyoran.vimusic.utils.poTokenEnabledKey
+import com.pardeepshyoran.vimusic.utils.preferredAudioCodecKey
 import com.pardeepshyoran.vimusic.utils.rememberPreference
 import com.pardeepshyoran.vimusic.utils.resumePlaybackWhenDeviceConnectedKey
 import com.pardeepshyoran.vimusic.utils.skipSilenceKey
 import com.pardeepshyoran.vimusic.utils.toast
 import com.pardeepshyoran.vimusic.utils.volumeBoostKey
 import com.pardeepshyoran.vimusic.utils.volumeNormalizationKey
+import com.pardeepshyoran.vimusic.utils.wifiAudioQualityKey
 
 @OptIn(UnstableApi::class)
 @ExperimentalAnimationApi
@@ -65,17 +75,23 @@ fun PlayerSettings() {
         resumePlaybackWhenDeviceConnectedKey,
         false
     )
-    var autoPipOnLeave by rememberPreference(autoPipOnLeaveKey, false)
+    var autoPipOnLeave by rememberPreference(autoPipOnLeaveKey, DEFAULT_AUTO_PIP_ON_LEAVE)
     var pipShowLyrics by rememberPreference(pipShowLyricsKey, true)
     var skipSilence by rememberPreference(skipSilenceKey, false)
     var volumeNormalization by rememberPreference(volumeNormalizationKey, false)
     var poTokenEnabled by rememberPreference(poTokenEnabledKey, true)
     var http3Enabled by rememberPreference(http3EnabledKey, true)
+    var wifiAudioQuality by rememberPreference(wifiAudioQualityKey, AudioQuality.High)
+    var mobileAudioQuality by rememberPreference(mobileAudioQualityKey, AudioQuality.Medium)
+    var downloadAudioQuality by rememberPreference(downloadAudioQualityKey, AudioQuality.High)
+    var preferredAudioCodec by rememberPreference(preferredAudioCodecKey, AudioCodec.Auto)
+    var lyricsProviderOrder by rememberPreference(lyricsProviderOrderKey, LyricsProviderOrder.LrcLibFirst)
     val playbackSpeed by rememberPreference(playbackSpeedKey, DEFAULT_PLAYBACK_SPEED)
     val playbackPitch by rememberPreference(playbackPitchKey, DEFAULT_PLAYBACK_PITCH)
     val volumeBoost by rememberPreference(volumeBoostKey, MIN_VOLUME_BOOST_MB)
 
     var isShowingPlaybackSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var isShowingEqualizerDialog by rememberSaveable { mutableStateOf(false) }
 
     val activityResultLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
@@ -83,6 +99,25 @@ fun PlayerSettings() {
     if (isShowingPlaybackSettingsDialog) {
         PlaybackSettingsDialog(
             onDismiss = { isShowingPlaybackSettingsDialog = false }
+        )
+    }
+
+    if (isShowingEqualizerDialog) {
+        EqualizerDialog(
+            onDismiss = { isShowingEqualizerDialog = false },
+            equalizerManager = binder?.equalizerManager,
+            onOpenSystemEqualizer = {
+                val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, binder?.player?.audioSessionId)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                }
+                try {
+                    activityResultLauncher.launch(intent)
+                } catch (_: ActivityNotFoundException) {
+                    context.toast("Couldn't find an application to equalize audio")
+                }
+            }
         )
     }
 
@@ -124,7 +159,7 @@ fun PlayerSettings() {
         if (isAtLeastAndroid8 && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             SwitchSettingEntry(
                 title = "Auto-PiP on leave",
-                text = "Enter Picture-in-Picture automatically while playing",
+                text = "Enter Picture-in-Picture when leaving the app while playing (never on lockscreen)",
                 isChecked = autoPipOnLeave,
                 onCheckedChange = {
                     autoPipOnLeave = it
@@ -177,20 +212,8 @@ fun PlayerSettings() {
 
         SettingsEntry(
             title = "Equalizer",
-            text = "Interact with the system equalizer",
-            onClick = {
-                val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, binder?.player?.audioSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                }
-
-                try {
-                    activityResultLauncher.launch(intent)
-                } catch (e: ActivityNotFoundException) {
-                    context.toast("Couldn't find an application to equalize audio")
-                }
-            }
+            text = "In-app 5-band equalizer, bass boost & presets",
+            onClick = { isShowingEqualizerDialog = true }
         )
 
         SettingsGroupSpacer()
@@ -216,5 +239,48 @@ fun PlayerSettings() {
                 }
             )
         }
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "AUDIO QUALITY")
+
+        EnumValueSelectorSettingsEntry(
+            title = "Wi-Fi streaming quality",
+            selectedValue = wifiAudioQuality,
+            onValueSelected = { wifiAudioQuality = it },
+            valueText = { it.displayName }
+        )
+
+        EnumValueSelectorSettingsEntry(
+            title = "Mobile data streaming quality",
+            selectedValue = mobileAudioQuality,
+            onValueSelected = { mobileAudioQuality = it },
+            valueText = { it.displayName }
+        )
+
+        EnumValueSelectorSettingsEntry(
+            title = "Download quality",
+            selectedValue = downloadAudioQuality,
+            onValueSelected = { downloadAudioQuality = it },
+            valueText = { it.displayName }
+        )
+
+        EnumValueSelectorSettingsEntry(
+            title = "Preferred codec",
+            selectedValue = preferredAudioCodec,
+            onValueSelected = { preferredAudioCodec = it },
+            valueText = { it.displayName }
+        )
+
+        SettingsGroupSpacer()
+
+        SettingsEntryGroupText(title = "LYRICS")
+
+        EnumValueSelectorSettingsEntry(
+            title = "Synced lyrics provider order",
+            selectedValue = lyricsProviderOrder,
+            onValueSelected = { lyricsProviderOrder = it },
+            valueText = { it.displayName }
+        )
     }
 }

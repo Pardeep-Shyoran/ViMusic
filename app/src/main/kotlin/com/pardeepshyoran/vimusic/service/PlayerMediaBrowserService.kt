@@ -32,10 +32,10 @@ import com.google.common.util.concurrent.SettableFuture
 import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.Database
 import com.pardeepshyoran.vimusic.R
+import com.pardeepshyoran.vimusic.extractor.extractYouTubeVideoId
 import com.pardeepshyoran.vimusic.models.Album
 import com.pardeepshyoran.vimusic.models.PlaylistPreview
 import com.pardeepshyoran.vimusic.models.Song
-import com.pardeepshyoran.vimusic.models.SongWithContentLength
 import com.pardeepshyoran.vimusic.utils.asMediaItem
 import com.pardeepshyoran.vimusic.utils.intent
 import kotlinx.coroutines.CancellationException
@@ -266,7 +266,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = browsableItem(
             mediaId = MediaId.root,
             title = "ViMusic",
-            iconUri = uriFor(R.drawable.app_icon),
+            iconUri = uriFor(R.drawable.auto_app_icon),
             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
         )
 
@@ -274,7 +274,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = playableActionItem(
             mediaId = MediaId.shuffle,
             title = "Shuffle",
-            iconUri = uriFor(R.drawable.shuffle),
+            iconUri = uriFor(R.drawable.auto_shuffle),
             mediaType = MediaMetadata.MEDIA_TYPE_MUSIC
         )
 
@@ -282,7 +282,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = browsableItem(
             mediaId = MediaId.songs,
             title = "Songs",
-            iconUri = uriFor(R.drawable.musical_notes),
+            iconUri = uriFor(R.drawable.auto_musical_notes),
             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
         )
 
@@ -290,7 +290,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = browsableItem(
             mediaId = MediaId.playlists,
             title = "Playlists",
-            iconUri = uriFor(R.drawable.playlist),
+            iconUri = uriFor(R.drawable.auto_playlist),
             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
         )
 
@@ -298,7 +298,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = browsableItem(
             mediaId = MediaId.albums,
             title = "Albums",
-            iconUri = uriFor(R.drawable.disc),
+            iconUri = uriFor(R.drawable.auto_disc),
             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
         )
 
@@ -306,7 +306,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = playableActionItem(
             mediaId = MediaId.favorites,
             title = "Favorites",
-            iconUri = uriFor(R.drawable.heart),
+            iconUri = uriFor(R.drawable.auto_heart),
             mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
@@ -314,7 +314,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
         get() = playableActionItem(
             mediaId = MediaId.offline,
             title = "Offline",
-            iconUri = uriFor(R.drawable.airplane),
+            iconUri = uriFor(R.drawable.auto_offline),
             mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
@@ -339,7 +339,7 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
             mediaId = MediaId.forPlaylist(playlist.id),
             title = playlist.name,
             subtitle = "$songCount songs",
-            iconUri = uriFor(R.drawable.playlist),
+            iconUri = uriFor(R.drawable.auto_playlist),
             mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST
         )
 
@@ -386,19 +386,45 @@ class PlayerMediaBrowserService : MediaLibraryService(), ServiceConnection {
 
             MediaId.favorites -> Database.favorites().first().shuffled()
 
-            MediaId.offline -> if (cache != null) {
-                Database.songsWithContentLength()
-                    .first()
-                    .filter { song ->
-                        val length = song.contentLength?.takeIf { it > 0L }
-                            ?: ContentMetadata.getContentLength(cache.getContentMetadata(song.song.id))
-                                .takeIf { it > 0L }
-                        length != null && cache.isCached(song.song.id, 0, length)
+            MediaId.offline -> {
+                OfflineDownloadStore.sharedDownloadManager(this)
+                val seenIds = LinkedHashSet<String>()
+                val offlineSongs = mutableListOf<Song>()
+
+                OfflineDownloadStore.downloads.value.values
+                    .filter(DownloadSnapshot::isCompleted)
+                    .forEach { snapshot ->
+                        val normalizedId = extractYouTubeVideoId(snapshot.id) ?: snapshot.id
+                        if (normalizedId in seenIds) return@forEach
+                        val song = Database.song(snapshot.id).first()
+                            ?: if (normalizedId != snapshot.id) Database.song(normalizedId).first() else null
+                        if (song != null) {
+                            val songNormalizedId = extractYouTubeVideoId(song.id) ?: song.id
+                            if (seenIds.add(songNormalizedId)) {
+                                seenIds.add(normalizedId)
+                                offlineSongs.add(song)
+                            }
+                        }
                     }
-                    .map(SongWithContentLength::song)
-                    .shuffled()
-            } else {
-                emptyList()
+
+                if (cache != null) {
+                    Database.songsWithContentLength()
+                        .first()
+                        .forEach { songWithLength ->
+                            val song = songWithLength.song
+                            val normalizedId = extractYouTubeVideoId(song.id) ?: song.id
+                            if (normalizedId in seenIds) return@forEach
+                            val length = songWithLength.contentLength?.takeIf { it > 0L }
+                                ?: ContentMetadata.getContentLength(cache.getContentMetadata(song.id))
+                                    .takeIf { it > 0L }
+                            if (length != null && cache.isCached(song.id, 0, length)) {
+                                seenIds.add(normalizedId)
+                                offlineSongs.add(song)
+                            }
+                        }
+                }
+
+                offlineSongs.shuffled()
             }
 
             MediaId.playlists -> data

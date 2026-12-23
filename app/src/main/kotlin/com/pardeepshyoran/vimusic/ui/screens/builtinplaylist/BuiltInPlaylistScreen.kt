@@ -34,12 +34,20 @@ fun BuiltInPlaylistScreen(builtInPlaylist: BuiltInPlaylist) {
         host {
             Scaffold(
                 topIconButtonId = R.drawable.chevron_back,
+                topIconContentDescription = "Back",
                 onTopIconButtonClick = pop,
                 tabIndex = tabIndex,
                 onTabChanged = onTabIndexChanged,
+                activeIconFor = { index ->
+                    when (index) {
+                        0 -> R.drawable.heart
+                        1 -> R.drawable.download_for_offline_filled
+                        else -> R.drawable.heart
+                    }
+                },
                 tabColumnContent = { Item ->
                     Item(0, "Favorites", R.drawable.heart)
-                    Item(1, "Offline", R.drawable.airplane)
+                    Item(1, "Offline", R.drawable.download_for_offline)
                 }
             ) { currentTabIndex ->
                 saveableStateHolder.SaveableStateProvider(key = currentTabIndex) {

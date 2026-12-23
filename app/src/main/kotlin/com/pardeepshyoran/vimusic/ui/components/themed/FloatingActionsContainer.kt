@@ -140,6 +140,7 @@ fun BoxScope.FloatingActions(
                     },
                     enabled = transition.targetState?.isScrollingDown == false && transition.targetState?.isFar == true,
                     iconId = R.drawable.chevron_up,
+                    contentDescription = "Scroll to top",
                     modifier = Modifier
                         .padding(bottom = 16.dp)
                         .padding(bottomPaddingValues)

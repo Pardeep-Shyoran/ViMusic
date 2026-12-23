@@ -34,7 +34,9 @@ fun SongItem(
     song: Innertube.SongItem,
     thumbnailSizePx: Int,
     thumbnailSizeDp: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
 ) {
     SongItem(
         thumbnailUrl = song.thumbnail?.size(thumbnailSizePx),
@@ -43,6 +45,8 @@ fun SongItem(
         duration = song.durationText,
         thumbnailSizeDp = thumbnailSizeDp,
         modifier = modifier,
+        leadingContent = leadingContent,
+        trailingContent = trailingContent,
     )
 }
 
@@ -97,6 +101,7 @@ fun SongItem(
     thumbnailSizeDp: Dp,
     modifier: Modifier = Modifier,
     onThumbnailContent: (@Composable BoxScope.() -> Unit)? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null
 ) {
     SongItem(
@@ -117,6 +122,7 @@ fun SongItem(
             onThumbnailContent?.invoke(this)
         },
         modifier = modifier,
+        leadingContent = leadingContent,
         trailingContent = trailingContent
     )
 }
@@ -129,6 +135,7 @@ fun SongItem(
     duration: String?,
     thumbnailSizeDp: Dp,
     modifier: Modifier = Modifier,
+    leadingContent: @Composable (() -> Unit)? = null,
     trailingContent: @Composable (() -> Unit)? = null,
 ) {
     val (_, typography) = LocalAppearance.current
@@ -138,6 +145,8 @@ fun SongItem(
         thumbnailSizeDp = thumbnailSizeDp,
         modifier = modifier
     ) {
+        leadingContent?.invoke()
+
         Box(
             modifier = Modifier
                 .size(thumbnailSizeDp)
