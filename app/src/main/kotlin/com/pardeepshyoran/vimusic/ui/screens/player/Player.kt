@@ -119,6 +119,7 @@ import com.pardeepshyoran.vimusic.utils.volumeBoostKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.absoluteValue
 
+@OptIn(UnstableApi::class)
 @ExperimentalFoundationApi
 @ExperimentalAnimationApi
 @Composable
