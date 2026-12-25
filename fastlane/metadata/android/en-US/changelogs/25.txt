@@ -1,0 +1,5 @@
+* Added real frosted backdrop blur for Glass style (Android 12+) with readable fallbacks
+* Added pill-shaped mini player/queue morphing, elastic side rail scrub, and sliding pills
+* Added pull-down-to-close with drag handle for Song Info, Download, and menus
+* Fixed lockscreen player launching on Android 10+ and persistent last song & queue restore
+* Fixed offline downloads ("Network error" cache lock bug) and added Music/ViMusic export
