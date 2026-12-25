@@ -356,11 +356,13 @@ object Innertube {
         addPrettyPrint: Boolean,
         queryParams: Map<String, String> = emptyMap(),
     ): HttpUrl {
-        val baseUrl = if (pathOrUrl.startsWith("https://") || pathOrUrl.startsWith("http://")) {
-            pathOrUrl.toHttpUrl()
-        } else {
-            val normalizedPath = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
-            "$MUSIC_BASE_URL$normalizedPath".toHttpUrl()
+        val baseUrl = when {
+            pathOrUrl.startsWith("https://", ignoreCase = true) -> pathOrUrl.toHttpUrl()
+            pathOrUrl.startsWith("http://", ignoreCase = true) -> "https://${pathOrUrl.substring(7)}".toHttpUrl()
+            else -> {
+                val normalizedPath = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+                "$MUSIC_BASE_URL$normalizedPath".toHttpUrl()
+            }
         }
 
         return baseUrl.newBuilder().apply {

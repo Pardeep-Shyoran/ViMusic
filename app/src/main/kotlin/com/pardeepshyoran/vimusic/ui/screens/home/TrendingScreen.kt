@@ -1,12 +1,15 @@
 package com.pardeepshyoran.vimusic.ui.screens.home
 
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,7 +33,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -38,16 +41,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.pardeepshyoran.compose.persist.persist
 import com.pardeepshyoran.innertube.Innertube
 import com.pardeepshyoran.innertube.models.NavigationEndpoint
@@ -76,8 +86,10 @@ import com.pardeepshyoran.vimusic.ui.items.SongItemPlaceholder
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.positive
+import kotlinx.coroutines.launch
 import com.pardeepshyoran.vimusic.ui.styling.px
 import com.pardeepshyoran.vimusic.utils.SnapLayoutInfoProvider
 import com.pardeepshyoran.vimusic.utils.asMediaItem
@@ -178,21 +190,28 @@ fun TrendingScreen(
 
     val scrollState = rememberScrollState()
     val trendingGridState = rememberLazyGridState()
-    val regionListState = rememberLazyListState()
+    val regionScrollState = rememberScrollState()
+    val regionChipBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val density = LocalDensity.current
+    var regionChipHeightPx by remember(density.density, density.fontScale) { mutableIntStateOf(0) }
+    var regionRowViewportWidthPx by remember { mutableIntStateOf(0) }
     val endPaddingValues = windowInsets.only(WindowInsetsSides.End).asPaddingValues()
     val endPaddingDp = endPaddingValues.calculateRightPadding(LocalLayoutDirection.current)
+    val horizontalPadPx = with(density) { 16.dp.toPx() }
 
-    LaunchedEffect(regionCode) {
-        val selectedIndex = TrendingRegions.indexOfFirst { it.code == regionCode }
-        if (selectedIndex < 0) return@LaunchedEffect
-        val layoutInfo = regionListState.layoutInfo
-        val isFullyVisible = layoutInfo.visibleItemsInfo.any { item ->
-            item.index == selectedIndex &&
-                item.offset >= 0 &&
-                item.offset + item.size <= layoutInfo.viewportEndOffset
-        }
-        if (!isFullyVisible) {
-            regionListState.animateScrollToItem(selectedIndex)
+    LaunchedEffect(regionCode, regionChipBounds[regionCode], regionRowViewportWidthPx) {
+        val bounds = regionChipBounds[regionCode] ?: return@LaunchedEffect
+        val viewport = regionRowViewportWidthPx
+        if (viewport <= 0) return@LaunchedEffect
+        val chipStart = (bounds.first - horizontalPadPx).coerceAtLeast(0f)
+        val chipEnd = bounds.second + horizontalPadPx * 2f
+        val visibleStart = regionScrollState.value.toFloat()
+        val visibleEnd = visibleStart + viewport
+        if (chipStart < visibleStart) {
+            regionScrollState.animateScrollTo(chipStart.roundToInt())
+        } else if (chipEnd > visibleEnd) {
+            val target = (chipEnd - viewport).coerceIn(0f, regionScrollState.maxValue.toFloat())
+            regionScrollState.animateScrollTo(target.roundToInt())
         }
     }
 
@@ -237,38 +256,123 @@ fun TrendingScreen(
                 modifier = Modifier.padding(endPaddingValues)
             ) {}
 
-            LazyRow(
-                state = regionListState,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp + endPaddingDp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-            ) {
-                items(
-                    items = TrendingRegions,
-                    key = TrendingRegion::code
-                ) { region ->
-                    val isSelected = region.code == regionCode
-                    BasicText(
-                        text = region.label,
-                        style = typography.xxs.medium.color(
-                            if (isSelected) colorPalette.onAccent else colorPalette.text
-                        ),
-                        modifier = Modifier
-                            .glassSurface(
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = if (isSelected) GlassElevation.Accent else GlassElevation.Subtle,
-                                solidColor = if (isSelected) colorPalette.accent else colorPalette.background2
+            run {
+                val pillShape = RoundedCornerShape(16.dp)
+                val pillLeftAnim = remember { Animatable(0f) }
+                val pillRightAnim = remember { Animatable(0f) }
+                var pillInitialized by remember { mutableStateOf(false) }
+                val activeBounds = regionChipBounds[regionCode]
+
+                LaunchedEffect(regionCode, activeBounds) {
+                    val (targetLeft, targetRight) = activeBounds ?: return@LaunchedEffect
+                    if (!pillInitialized) {
+                        pillLeftAnim.snapTo(targetLeft)
+                        pillRightAnim.snapTo(targetRight)
+                        pillInitialized = true
+                    } else {
+                        val movingRight = targetLeft >= pillLeftAnim.value
+                        if (movingRight) {
+                            launch { pillRightAnim.animateTo(targetRight, PillMotion.ElasticLeadSpring) }
+                            launch { pillLeftAnim.animateTo(targetLeft, PillMotion.ElasticTrailSpring) }
+                        } else {
+                            launch { pillLeftAnim.animateTo(targetLeft, PillMotion.ElasticLeadSpring) }
+                            launch { pillRightAnim.animateTo(targetRight, PillMotion.ElasticTrailSpring) }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .onGloballyPositioned { coords ->
+                            regionRowViewportWidthPx = coords.size.width
+                        }
+                        .horizontalScroll(regionScrollState)
+                        .padding(start = 16.dp, end = 16.dp + endPaddingDp)
+                ) {
+                    val chipHeightDp = with(density) { regionChipHeightPx.toDp() }
+                    val showSlidingPill = pillInitialized && chipHeightDp > 0.dp && pillRightAnim.value > pillLeftAnim.value
+
+                    // Layer 1: subtle unselected chip backgrounds (drawn once bounds are measured)
+                    if (showSlidingPill) {
+                        TrendingRegions.forEach { region ->
+                            val bounds = regionChipBounds[region.code] ?: return@forEach
+                            val chipWidthDp = with(density) { (bounds.second - bounds.first).coerceAtLeast(0f).toDp() }
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(x = bounds.first.roundToInt(), y = 0) }
+                                    .width(chipWidthDp)
+                                    .height(chipHeightDp)
+                                    .glassSurface(
+                                        shape = pillShape,
+                                        elevation = GlassElevation.Subtle,
+                                        solidColor = colorPalette.background2
+                                    )
                             )
-                            .clickable {
-                                if (!isSelected) {
-                                    regionCode = region.code
-                                    retryCount = 0
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                        }
+
+                        // Layer 2: shared sliding elastic accent pill
+                        val pillWidthDp = with(density) { (pillRightAnim.value - pillLeftAnim.value).coerceAtLeast(0f).toDp() }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(x = pillLeftAnim.value.roundToInt(), y = 0) }
+                                .width(pillWidthDp)
+                                .height(chipHeightDp)
+                                .glassSurface(
+                                    shape = pillShape,
+                                    elevation = GlassElevation.Accent,
+                                    solidColor = colorPalette.accent
+                                )
+                        )
+                    }
+
+                    // Layer 3: clickable chip labels (inline pill fallback on frame 1 prevents flash)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TrendingRegions.forEach { region ->
+                            val isSelected = region.code == regionCode
+                            val textColor by animateColorAsState(
+                                targetValue = if (isSelected) colorPalette.onAccent else colorPalette.text,
+                                label = "trendingRegionTextColor"
+                            )
+                            BasicText(
+                                text = region.label,
+                                style = typography.xxs.medium.color(textColor),
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        val start = coords.positionInParent().x
+                                        val next = start to (start + coords.size.width.toFloat())
+                                        if (regionChipBounds[region.code] != next) {
+                                            regionChipBounds[region.code] = next
+                                        }
+                                        if (coords.size.height > regionChipHeightPx) {
+                                            regionChipHeightPx = coords.size.height
+                                        }
+                                    }
+                                    .let { mod ->
+                                        if (!showSlidingPill) {
+                                            mod.glassSurface(
+                                                shape = pillShape,
+                                                elevation = if (isSelected) GlassElevation.Accent else GlassElevation.Subtle,
+                                                solidColor = if (isSelected) colorPalette.accent else colorPalette.background2
+                                            )
+                                        } else {
+                                            mod.clip(pillShape)
+                                        }
+                                    }
+                                    .clickable {
+                                        if (!isSelected) {
+                                            regionCode = region.code
+                                            retryCount = 0
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
 

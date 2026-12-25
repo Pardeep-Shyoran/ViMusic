@@ -506,7 +506,7 @@ class InAppEqualizerManager(context: Context) {
     private fun persistState(state: InAppEqualizerState) {
         isPersisting.set(true)
         try {
-            sharedPreferences.edit(commit = true) {
+            sharedPreferences.edit(commit = false) {
                 putBoolean(KEY_ENABLED, state.enabled)
                 putString(KEY_PRESET, state.preset.name)
                 putString(KEY_BAND_LEVELS, EqualizerMath.serializeBands(state.bandLevelsMb))

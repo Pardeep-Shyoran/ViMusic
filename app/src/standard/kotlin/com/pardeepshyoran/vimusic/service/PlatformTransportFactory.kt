@@ -23,9 +23,20 @@ object PlatformTransportFactory : TransportFactory {
             .build()
     }
 
+    private val downloadClient by lazy {
+        playbackClient.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
     override fun createNewPipeSystemDownloader(context: Context?, fallback: Downloader): Downloader =
         fallback
 
     override fun createPlaybackHttpDataSourceFactory(context: Context): HttpDataSource.Factory =
         OkHttpDataSource.Factory(playbackClient)
+
+    override fun createDownloadHttpDataSourceFactory(context: Context): HttpDataSource.Factory =
+        OkHttpDataSource.Factory(downloadClient)
 }

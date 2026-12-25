@@ -37,9 +37,11 @@ import com.pardeepshyoran.vimusic.utils.PreferencesBackup
 import com.pardeepshyoran.vimusic.utils.intent
 import com.pardeepshyoran.vimusic.utils.preferences
 import com.pardeepshyoran.vimusic.utils.toast
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlin.concurrent.withLock
@@ -97,28 +99,51 @@ fun DatabaseSettings() {
             if (uri == null) return@rememberLauncherForActivityResult
 
             databaseIoScope.launch {
+                var didSuppressQueueSave = false
                 val result = withContext(queueDispatcher) {
-                    databaseLock.withLock {
-                        runCatching {
-                            val dbPath = Database.internal.databasePath ?: error("Database path unavailable")
-                            val dbFile = File(dbPath)
-                            val tempFile = File("$dbPath.restore.tmp")
-                            val backupFile = File(dbFile.parentFile, "data.db.bak")
-                            var databaseClosed = false
-                            var backupCreated = false
-                            var overwritingDb = false
+                    runCatching {
+                        val dbPath = Database.internal.databasePath ?: error("Database path unavailable")
+                        val dbFile = File(dbPath)
+                        val tempFile = File("$dbPath.restore.tmp")
+                        val backupFile = File(dbFile.parentFile, "data.db.bak")
+                        var databaseClosed = false
+                        var backupCreated = false
+                        var overwritingDb = false
 
-                            try {
-                                appContext.contentResolver.openInputStream(uri)
-                                    ?.use { inputStream ->
-                                        FileOutputStream(tempFile).use { outputStream ->
-                                            inputStream.copyTo(outputStream)
-                                            outputStream.fd.sync()
-                                        }
-                                    } ?: error("Couldn't open backup file")
+                        try {
+                            val usableBeforeCopy = dbFile.parentFile?.usableSpace ?: 0L
+                            if (usableBeforeCopy in 1 until MIN_RESTORE_FREE_BYTES) {
+                                error("Insufficient storage space to restore database")
+                            }
 
-                                validateRestoreDatabase(tempFile)
+                            appContext.contentResolver.openInputStream(uri)
+                                ?.use { inputStream ->
+                                    FileOutputStream(tempFile).use { outputStream ->
+                                        copyStreamBounded(
+                                            inputStream = inputStream,
+                                            outputStream = outputStream,
+                                            maxBytes = MAX_DATABASE_RESTORE_BYTES
+                                        )
+                                        outputStream.fd.sync()
+                                    }
+                                } ?: error("Couldn't open backup file")
 
+                            validateRestoreDatabase(tempFile)
+
+                            val usableAfterCopy = dbFile.parentFile?.usableSpace ?: 0L
+                            val requiredForSwap = tempFile.length() * 2L + MIN_RESTORE_FREE_BYTES
+                            if (usableAfterCopy in 1 until requiredForSwap) {
+                                error("Insufficient storage space to replace database")
+                            }
+
+                            // Stop PlayerService and suppress queue writes before closing/replacing the DB
+                            PlayerService.suppressQueueSaveForRestore(true)
+                            didSuppressQueueSave = true
+                            withContext(Dispatchers.Main) {
+                                appContext.stopService(appContext.intent<PlayerService>())
+                            }
+
+                            databaseLock.withLock {
                                 Database.checkpoint()
                                 databaseClosed = true
                                 Database.internal.close()
@@ -135,8 +160,10 @@ fun DatabaseSettings() {
 
                                 deleteDatabaseSidecarFiles(dbPath)
                                 backupFile.delete()
-                            } catch (error: Throwable) {
-                                if (databaseClosed) {
+                            }
+                        } catch (error: Throwable) {
+                            if (databaseClosed) {
+                                databaseLock.withLock {
                                     if (overwritingDb && backupCreated && backupFile.exists()) {
                                         try {
                                             deleteDatabaseSidecarFiles(dbPath)
@@ -156,18 +183,17 @@ fun DatabaseSettings() {
                                     } catch (_: Throwable) {
                                     }
                                 }
-                                throw error
-                            } finally {
-                                tempFile.delete()
-                                deleteDatabaseSidecarFiles(tempFile.path)
                             }
+                            throw error
+                        } finally {
+                            tempFile.delete()
+                            deleteDatabaseSidecarFiles(tempFile.path)
                         }
                     }
                 }
 
                 result.onSuccess {
                     DatabaseInitializer.reopen(appContext)
-                    appContext.stopService(appContext.intent<PlayerService>())
                     appContext.toast("Database restored; restarting app...")
                     val restartIntent = appContext.packageManager
                         .getLaunchIntentForPackage(appContext.packageName)
@@ -177,6 +203,9 @@ fun DatabaseSettings() {
                     }
                     (context as? android.app.Activity)?.finishAffinity()
                 }.onFailure { error ->
+                    if (didSuppressQueueSave) {
+                        PlayerService.suppressQueueSaveForRestore(false)
+                    }
                     appContext.toast(error.message ?: "Failed to restore database")
                 }
             }
@@ -209,7 +238,7 @@ fun DatabaseSettings() {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val jsonText = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                            input.bufferedReader(Charsets.UTF_8).readText()
+                            readBoundedUtf8Text(input, MAX_PREFERENCES_JSON_BYTES)
                         } ?: error("Couldn't open preferences file")
                         PreferencesBackup.importFromJson(appContext.preferences, jsonText)
                     }
@@ -329,7 +358,45 @@ fun DatabaseSettings() {
     }
 }
 
+private const val MAX_PREFERENCES_JSON_BYTES = 1_048_576 // 1 MiB, matches PreferencesBackup
+private const val MAX_DATABASE_RESTORE_BYTES = 256L * 1024L * 1024L // 256 MiB
+private const val MIN_RESTORE_FREE_BYTES = 4L * 1024L * 1024L // 4 MiB safety margin
+
 private val SQLITE_HEADER = "SQLite format 3\u0000".encodeToByteArray()
+
+private fun readBoundedUtf8Text(inputStream: InputStream, maxBytes: Int): String {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    val output = ByteArrayOutputStream()
+    var total = 0
+    while (true) {
+        val read = inputStream.read(buffer)
+        if (read == -1) break
+        total += read
+        if (total > maxBytes) {
+            error("Preferences file is too large (max ${maxBytes / (1024 * 1024)} MB)")
+        }
+        output.write(buffer, 0, read)
+    }
+    return output.toString(Charsets.UTF_8.name())
+}
+
+private fun copyStreamBounded(
+    inputStream: InputStream,
+    outputStream: FileOutputStream,
+    maxBytes: Long
+) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0L
+    while (true) {
+        val read = inputStream.read(buffer)
+        if (read == -1) break
+        total += read
+        if (total > maxBytes) {
+            error("Backup file is too large (max ${maxBytes / (1024L * 1024L)} MB)")
+        }
+        outputStream.write(buffer, 0, read)
+    }
+}
 
 private fun isValidSqliteHeader(file: File): Boolean {
     if (!file.isFile || file.length() < SQLITE_HEADER.size) return false

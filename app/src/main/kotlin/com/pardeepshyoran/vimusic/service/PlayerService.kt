@@ -3,6 +3,7 @@ package com.pardeepshyoran.vimusic.service
 import android.os.Binder as AndroidBinder
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -81,8 +82,10 @@ import com.pardeepshyoran.innertube.requests.searchPage
 import com.pardeepshyoran.innertube.utils.from
 import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.Database
+import com.pardeepshyoran.vimusic.DatabaseInitializer
 import com.pardeepshyoran.vimusic.MainActivity
 import com.pardeepshyoran.vimusic.R
+import com.pardeepshyoran.vimusic.databaseLock
 import com.pardeepshyoran.vimusic.audio.InAppEqualizerManager
 import com.pardeepshyoran.vimusic.enums.ExoPlayerDiskCacheMaxSize
 import com.pardeepshyoran.vimusic.extractor.AudioStreamPreference
@@ -104,6 +107,8 @@ import com.pardeepshyoran.vimusic.utils.NetworkStatus
 import com.pardeepshyoran.vimusic.utils.PipLockscreenCoordinator
 import com.pardeepshyoran.vimusic.utils.TimerJob
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import com.pardeepshyoran.vimusic.utils.YouTubeRadio
 import com.pardeepshyoran.vimusic.utils.activityPendingIntent
 import com.pardeepshyoran.vimusic.utils.asMediaItem
@@ -200,7 +205,12 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private var likedStateJob: Job? = null
     private var currentMediaLiked = false
 
-    private var isPersistentQueueEnabled = false
+    private var isPersistentQueueEnabled = true
+    @Volatile
+    private var hasCompletedInitialQueueRestore = false
+    private var pendingWidgetCommand: String? = null
+    private var timelineSaveJob: Job? = null
+    private var pauseSaveJob: Job? = null
     private var isShowingThumbnailInLockscreen = true
     override var isInvincibilityEnabled = false
 
@@ -217,6 +227,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private var hasPostedNotification = false
     private var isPlayerReleased = false
     private var screenOffReceiver: BroadcastReceiver? = null
+    private var lockscreenLaunchMissedOnScreenOff = false
     private var lastWidgetArtworkUri: Uri? = null
 
     private val mediaItemsById = ConcurrentHashMap<String, MediaItem>()
@@ -258,6 +269,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
     override fun onCreate() {
         super.onCreate()
+        suppressQueueSaveForRestore = false
 
         bitmapProvider = BitmapProvider(
             context = this,
@@ -272,12 +284,13 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         preferences.registerOnSharedPreferenceChangeListener(this)
 
         val preferences = preferences
-        isPersistentQueueEnabled = preferences.getBoolean(persistentQueueKey, false)
+        isPersistentQueueEnabled = preferences.getBoolean(persistentQueueKey, true)
         isInvincibilityEnabled = preferences.getBoolean(isInvincibilityEnabledKey, false)
         isShowingThumbnailInLockscreen =
             preferences.getBoolean(isShowingThumbnailInLockscreenKey, false)
 
         cache = sharedCache(this)
+        OfflineDownloadStore.attachStreamingCache(cache)
         downloadCache = OfflineDownloadStore.sharedDownloadCache(this)
         OfflineDownloadStore.sharedDownloadManager(this)
         NewPipeExtractorClient.ensureInitialized(this)
@@ -368,6 +381,23 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     private fun handleWidgetPlaybackCommand(action: String) {
         if (!::player.isInitialized || isPlayerReleased) {
             ensureTemporaryForegroundThenStop()
+            return
+        }
+
+        // Wait for async queue restore on cold start before assuming the queue is empty.
+        if (!hasCompletedInitialQueueRestore) {
+            pendingWidgetCommand = action
+            if (!isNotificationStarted) {
+                val placeholder = notification() ?: buildPlaceholderPlaybackNotification()
+                val started = runCatching {
+                    startForeground(NotificationId, placeholder)
+                }.onFailure {
+                    Log.w(TAG, "Unable to promote foreground service while restoring queue", it)
+                }.isSuccess
+                if (started) {
+                    isNotificationStarted = true
+                }
+            }
             return
         }
 
@@ -464,14 +494,8 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun ensureTemporaryForegroundThenStop() {
-        if (isNotificationStarted) {
-            isNotificationStarted = false
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            notificationManager?.cancel(NotificationId)
-            return
-        }
-        val placeholder = NotificationCompat.Builder(applicationContext, NotificationChannelId)
+    private fun buildPlaceholderPlaybackNotification(): Notification =
+        NotificationCompat.Builder(applicationContext, NotificationChannelId)
             .setContentTitle("ViMusic")
             .setSmallIcon(R.drawable.app_icon)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -480,6 +504,15 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             .setOnlyAlertOnce(true)
             .setOngoing(false)
             .build()
+
+    private fun ensureTemporaryForegroundThenStop() {
+        if (isNotificationStarted) {
+            isNotificationStarted = false
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            notificationManager?.cancel(NotificationId)
+            return
+        }
+        val placeholder = buildPlaceholderPlaybackNotification()
         val started = runCatching {
             startForeground(NotificationId, placeholder)
         }.onFailure {
@@ -492,6 +525,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!isPlayerReleased) {
+            maybeSavePlayerQueue(forceSync = true)
+        }
         if (!player.shouldBePlaying) {
             broadCastPendingIntent<NotificationDismissReceiver>().send()
         }
@@ -503,6 +539,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         retryJob = null
         preloadJob?.cancel()
         preloadJob = null
+        timelineSaveJob?.cancel()
+        timelineSaveJob = null
+        pauseSaveJob?.cancel()
+        pauseSaveJob = null
         radioJob?.cancel()
         radioJob = null
         suggestionsJob?.cancel()
@@ -511,7 +551,6 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         volumeNormalizationJob = null
         likedStateJob?.cancel()
         likedStateJob = null
-        coroutineScope.cancel()
 
         preferences.unregisterOnSharedPreferenceChangeListener(this)
         unregisterScreenOffReceiver()
@@ -519,11 +558,18 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         if (!isPlayerReleased) {
             updateHomeWidget(forcePaused = true)
-            maybeSavePlayerQueue()
+            if (!suppressQueueSaveForRestore) {
+                maybeSavePlayerQueue(forceSync = true)
+            }
             releasePlayerAndSession()
         }
 
-        unregisterReceiver(notificationActionReceiver)
+        coroutineScope.cancel()
+
+        if (::notificationActionReceiver.isInitialized) {
+            runCatching { unregisterReceiver(notificationActionReceiver) }
+                .onFailure { Log.w(TAG, "Failed to unregister notification action receiver", it) }
+        }
 
         super.onDestroy()
     }
@@ -620,6 +666,24 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
             updateMediaSessionQueue(player.currentTimeline)
         }
+        if (hasCompletedInitialQueueRestore) {
+            maybeSavePlayerQueue()
+        }
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) {
+            cancelLockscreenPlayerNotification()
+            if (hasCompletedInitialQueueRestore) {
+                schedulePauseQueueSave()
+            }
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (!isPlaying && !player.shouldBePlaying && hasCompletedInitialQueueRestore) {
+            schedulePauseQueueSave()
+        }
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -682,6 +746,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             updateMediaItemsCache(timeline)
             updateMediaSessionQueue(timeline)
+            if (hasCompletedInitialQueueRestore) {
+                scheduleDebouncedQueueSave()
+            }
         }
     }
 
@@ -778,36 +845,148 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun maybeSavePlayerQueue() {
-        if (!isPersistentQueueEnabled) return
-
-        val mediaItems = player.currentTimeline.mediaItems
-        val mediaItemIndex = player.currentMediaItemIndex
-        val mediaItemPosition = player.currentPosition
-
-        mediaItems.mapIndexed { index, mediaItem ->
-            QueuedMediaItem(
-                mediaItem = mediaItem,
-                position = if (index == mediaItemIndex) mediaItemPosition else null
-            )
-        }.let { queuedMediaItems ->
-            query {
-                Database.clearQueue()
-                Database.insert(queuedMediaItems)
+    private fun schedulePauseQueueSave() {
+        pauseSaveJob?.cancel()
+        pauseSaveJob = coroutineScope.launch(Dispatchers.Main) {
+            delay(200L)
+            if (!isPlayerReleased && hasCompletedInitialQueueRestore) {
+                maybeSavePlayerQueue()
             }
         }
     }
 
+    private fun scheduleDebouncedQueueSave() {
+        timelineSaveJob?.cancel()
+        timelineSaveJob = coroutineScope.launch(Dispatchers.Main) {
+            delay(500L)
+            if (!isPlayerReleased && hasCompletedInitialQueueRestore) {
+                maybeSavePlayerQueue()
+            }
+        }
+    }
+
+    private fun maybeSavePlayerQueue(forceSync: Boolean = false) {
+        if (suppressQueueSaveForRestore ||
+            !isPersistentQueueEnabled ||
+            !::player.isInitialized ||
+            isPlayerReleased
+        ) return
+
+        val mediaItems = player.currentTimeline.mediaItems
+        if (mediaItems.isEmpty()) {
+            // Never wipe a previously persisted queue before the initial restore finishes.
+            if (!hasCompletedInitialQueueRestore) return
+            persistQueueSnapshot(items = emptyList(), forceSync = forceSync)
+            return
+        }
+
+        val mediaItemIndex = player.currentMediaItemIndex
+        val safeIndex = if (mediaItemIndex in mediaItems.indices) mediaItemIndex else 0
+        val mediaItemPosition = player.currentPosition.coerceAtLeast(0L)
+
+        val windowStart = if (mediaItems.size <= MaxPersistedQueueItems) {
+            0
+        } else {
+            (safeIndex - MaxPersistedQueueRadius)
+                .coerceIn(0, mediaItems.size - MaxPersistedQueueItems)
+        }
+        val windowEnd = (windowStart + MaxPersistedQueueItems).coerceAtMost(mediaItems.size)
+        val relativeIndex = safeIndex - windowStart
+
+        val queuedMediaItems = mediaItems
+            .subList(windowStart, windowEnd)
+            .mapIndexed { offset, mediaItem ->
+                QueuedMediaItem(
+                    mediaItem = mediaItem,
+                    position = if (offset == relativeIndex) mediaItemPosition else null
+                )
+            }
+
+        persistQueueSnapshot(items = queuedMediaItems, forceSync = forceSync)
+    }
+
+    private fun persistQueueSnapshot(items: List<QueuedMediaItem>, forceSync: Boolean) {
+        if (forceSync) {
+            val latch = CountDownLatch(1)
+            runCatching {
+                DatabaseInitializer.Instance.queryExecutor.execute {
+                    try {
+                        if (suppressQueueSaveForRestore) return@execute
+                        if (!databaseLock.tryLock()) {
+                            Log.w(TAG, "Skipping sync queue save because databaseLock is busy")
+                            return@execute
+                        }
+                        try {
+                            Database.replaceQueue(items)
+                        } finally {
+                            databaseLock.unlock()
+                        }
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "Failed while persisting queue synchronously", error)
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                val completed = latch.await(SyncSaveTimeoutMs, TimeUnit.MILLISECONDS)
+                if (!completed) {
+                    Log.w(TAG, "Timed out after ${SyncSaveTimeoutMs}ms while persisting queue synchronously")
+                }
+            }.onFailure { error ->
+                Log.w(TAG, "Failed to await synchronous queue persistence", error)
+            }
+        } else {
+            query {
+                if (!suppressQueueSaveForRestore) {
+                    Database.replaceQueue(items)
+                }
+            }
+        }
+    }
+
+    private fun finishInitialQueueRestoreAndDispatchPendingWidget() {
+        hasCompletedInitialQueueRestore = true
+        val pendingAction = pendingWidgetCommand
+        pendingWidgetCommand = null
+        if (pendingAction != null && !isPlayerReleased) {
+            if (isNotificationStarted) {
+                notification()?.let { notification ->
+                    hasPostedNotification = true
+                    notificationManager?.notify(NotificationId, notification)
+                }
+            }
+            handleWidgetPlaybackCommand(pendingAction)
+        }
+    }
+
     private fun maybeRestorePlayerQueue() {
-        if (!isPersistentQueueEnabled) return
+        if (!isPersistentQueueEnabled) {
+            finishInitialQueueRestoreAndDispatchPendingWidget()
+            return
+        }
 
         query {
-            val queuedEntries = Database.queue()
-
-            val validEntries = queuedEntries.mapNotNull { entry ->
-                entry.mediaItem?.let { item -> item to entry.position }
+            val validEntries = try {
+                Database.queue().mapNotNull { entry ->
+                    entry.mediaItem?.let { item -> item to entry.position }
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "Failed to read persisted queue", error)
+                coroutineScope.launch(Dispatchers.Main) {
+                    if (!isPlayerReleased) {
+                        finishInitialQueueRestoreAndDispatchPendingWidget()
+                    }
+                }
+                return@query
             }
-            if (validEntries.isEmpty()) return@query
+
+            if (validEntries.isEmpty()) {
+                coroutineScope.launch(Dispatchers.Main) {
+                    if (!isPlayerReleased) {
+                        finishInitialQueueRestoreAndDispatchPendingWidget()
+                    }
+                }
+                return@query
+            }
 
             val index = validEntries.indexOfFirst { it.second != null }.coerceAtLeast(0)
             val restorePosition = validEntries[index].second ?: C.TIME_UNSET
@@ -828,27 +1007,26 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             }
 
             coroutineScope.launch(Dispatchers.Main) {
-                if (isPlayerReleased || player.mediaItemCount > 0) return@launch
-                restoredItems.forEach {
-                    mediaItemsById[it.mediaId] = it
-                    extractYouTubeVideoId(it.mediaId)?.let { normalizedId ->
-                        mediaItemsById[normalizedId] = it
+                if (isPlayerReleased) return@launch
+                try {
+                    if (player.mediaItemCount == 0) {
+                        restoredItems.forEach {
+                            mediaItemsById[it.mediaId] = it
+                            extractYouTubeVideoId(it.mediaId)?.let { normalizedId ->
+                                mediaItemsById[normalizedId] = it
+                            }
+                        }
+                        player.playWhenReady = false
+                        player.setMediaItems(
+                            restoredItems,
+                            index,
+                            restorePosition
+                        )
+                        player.prepare()
+                        updateHomeWidget(forcePaused = true)
                     }
-                }
-                player.setMediaItems(
-                    restoredItems,
-                    index,
-                    restorePosition
-                )
-                player.prepare()
-                query {
-                    Database.clearQueue()
-                }
-
-                if (player.playWhenReady && player.shouldBePlaying && !isNotificationStarted) {
-                    notification()?.let { notification ->
-                        startForegroundSafely(notification)
-                    }
+                } finally {
+                    finishInitialQueueRestoreAndDispatchPendingWidget()
                 }
             }
         }
@@ -1082,32 +1260,36 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             if (screenOffReceiver == null) {
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
-                        if (intent.action != Intent.ACTION_SCREEN_OFF) return
-                        PipLockscreenCoordinator.notifyLockStateChanged()
-                        sendBroadcast(
-                            Intent(ACTION_SCREEN_LOCK_SUPPRESS_PIP).setPackage(context.packageName)
-                        )
-                        if (player.shouldBePlaying && player.currentMediaItem != null) {
-                            if (!canStartLockscreenActivity()) {
-                                PipLockscreenCoordinator.clearLockscreenLaunchPending()
-                                if (BuildConfig.DEBUG) {
-                                    Log.d(TAG, "Skipping lockscreen activity launch due to background activity launch restriction")
-                                }
-                                return
-                            }
-                            PipLockscreenCoordinator.markLockscreenLaunchPending()
-                            val lockscreenIntent = Intent(context, LockscreenPlayerActivity::class.java).apply {
-                                addFlags(
-                                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                        Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                        when (intent.action) {
+                            Intent.ACTION_SCREEN_OFF -> {
+                                PipLockscreenCoordinator.notifyLockStateChanged()
+                                sendBroadcast(
+                                    Intent(ACTION_SCREEN_LOCK_SUPPRESS_PIP).setPackage(context.packageName)
                                 )
+                                if (player.shouldBePlaying && player.currentMediaItem != null) {
+                                    launchLockscreenPlayer(context, fromScreenOn = false)
+                                } else {
+                                    lockscreenLaunchMissedOnScreenOff = false
+                                    cancelLockscreenPlayerNotification()
+                                    PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                                }
                             }
-                            try {
-                                context.startActivity(lockscreenIntent)
-                            } catch (error: Throwable) {
-                                PipLockscreenCoordinator.clearLockscreenLaunchPending()
-                                Log.w(TAG, "Unable to launch lockscreen player activity", error)
+
+                            Intent.ACTION_SCREEN_ON -> {
+                                val keyguardManager = getSystemService<KeyguardManager>()
+                                val isLocked = keyguardManager?.isKeyguardLocked == true
+                                if (lockscreenLaunchMissedOnScreenOff &&
+                                    isLocked &&
+                                    player.shouldBePlaying &&
+                                    player.currentMediaItem != null
+                                ) {
+                                    launchLockscreenPlayer(context, fromScreenOn = true)
+                                } else if (!isLocked || !player.shouldBePlaying || player.currentMediaItem == null) {
+                                    lockscreenLaunchMissedOnScreenOff = false
+                                    if (!player.shouldBePlaying || player.currentMediaItem == null) {
+                                        cancelLockscreenPlayerNotification()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1115,7 +1297,10 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 ContextCompat.registerReceiver(
                     this,
                     receiver,
-                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    IntentFilter().apply {
+                        addAction(Intent.ACTION_SCREEN_OFF)
+                        addAction(Intent.ACTION_SCREEN_ON)
+                    },
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
                 screenOffReceiver = receiver
@@ -1125,7 +1310,96 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
+    private fun launchLockscreenPlayer(context: Context, fromScreenOn: Boolean) {
+        val lockscreenIntent = Intent(context, LockscreenPlayerActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION
+            )
+            putExtra(LockscreenPlayerActivity.EXTRA_FROM_SCREEN_ON, fromScreenOn)
+        }
+
+        // Path A: Direct startActivity when allowed (API < 29, overlay permission, or foreground process).
+        if (canStartLockscreenDirectly()) {
+            PipLockscreenCoordinator.markLockscreenLaunchPending()
+            try {
+                context.startActivity(lockscreenIntent)
+                lockscreenLaunchMissedOnScreenOff = false
+                cancelLockscreenPlayerNotification()
+                return
+            } catch (error: Throwable) {
+                Log.w(TAG, "Direct lockscreen player launch failed; trying full-screen intent", error)
+            }
+        }
+
+        // Path B: Silent high-importance full-screen intent notification fallback.
+        val manager = notificationManager
+        if (canUseFullScreenIntent() && manager != null && manager.areNotificationsEnabled()) {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (isAtLeastAndroid6) PendingIntent.FLAG_IMMUTABLE else 0
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                LockscreenPlayerNotificationId,
+                lockscreenIntent,
+                flags
+            )
+            val title = (player.mediaMetadata.title ?: player.currentMediaItem?.mediaMetadata?.title)
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: "Now playing"
+            val artist = (player.mediaMetadata.artist ?: player.currentMediaItem?.mediaMetadata?.artist)
+                ?.toString()
+
+            val fullScreenNotification = NotificationCompat.Builder(
+                applicationContext,
+                LockscreenPlayerNotificationChannelId
+            )
+                .setSmallIcon(R.drawable.app_icon)
+                .setContentTitle(title)
+                .setContentText(artist)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_EVENT)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setTimeoutAfter(15_000L)
+                .setContentIntent(pendingIntent)
+                .setFullScreenIntent(pendingIntent, true)
+                .build()
+
+            val posted = runCatching {
+                PipLockscreenCoordinator.markLockscreenLaunchPending()
+                manager.notify(LockscreenPlayerNotificationId, fullScreenNotification)
+            }.onFailure { error ->
+                Log.w(TAG, "Unable to post full-screen intent lockscreen notification", error)
+            }.isSuccess
+
+            if (posted) {
+                lockscreenLaunchMissedOnScreenOff = false
+                return
+            }
+        }
+
+        PipLockscreenCoordinator.clearLockscreenLaunchPending()
+        lockscreenLaunchMissedOnScreenOff = !fromScreenOn
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                TAG,
+                "Unable to launch lockscreen player (direct=${canStartLockscreenDirectly()}, fsi=${canUseFullScreenIntent()}, fromScreenOn=$fromScreenOn)"
+            )
+        }
+    }
+
+    private fun cancelLockscreenPlayerNotification() {
+        notificationManager?.cancel(LockscreenPlayerNotificationId)
+    }
+
     private fun unregisterScreenOffReceiver() {
+        lockscreenLaunchMissedOnScreenOff = false
+        cancelLockscreenPlayerNotification()
         if (screenOffReceiver != null) {
             PipLockscreenCoordinator.clearLockscreenLaunchPending()
         }
@@ -1138,7 +1412,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun canStartLockscreenActivity(): Boolean {
+    private fun canStartLockscreenDirectly(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
         if (Settings.canDrawOverlays(this)) return true
         val activityManager = getSystemService<ActivityManager>() ?: return false
@@ -1146,6 +1420,11 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             ?.firstOrNull { it.pid == Process.myPid() }
             ?: return false
         return appProcess.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun canUseFullScreenIntent(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        return notificationManager?.canUseFullScreenIntent() == true
     }
 
     private fun maybeShowSongCoverInLockScreen() {
@@ -1320,8 +1599,17 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
         if (key == null) return
         when (key) {
-            persistentQueueKey -> isPersistentQueueEnabled =
-                sharedPreferences.getBoolean(key, isPersistentQueueEnabled)
+            persistentQueueKey -> {
+                isPersistentQueueEnabled =
+                    sharedPreferences.getBoolean(key, isPersistentQueueEnabled)
+                if (isPersistentQueueEnabled && hasCompletedInitialQueueRestore && !isPlayerReleased) {
+                    coroutineScope.launch(Dispatchers.Main) {
+                        if (!isPlayerReleased) {
+                            maybeSavePlayerQueue()
+                        }
+                    }
+                }
+            }
 
             volumeNormalizationKey, volumeBoostKey -> maybeUpdateAudioEnhancement()
 
@@ -1478,6 +1766,21 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                         setSound(null, null)
                         enableLights(false)
                         enableVibration(false)
+                    }
+                )
+            }
+
+            if (getNotificationChannel(LockscreenPlayerNotificationChannelId) == null) {
+                createNotificationChannel(
+                    NotificationChannel(
+                        LockscreenPlayerNotificationChannelId,
+                        "Lockscreen player",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(null, null)
+                        enableLights(false)
+                        enableVibration(false)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     }
                 )
             }
@@ -1880,6 +2183,20 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
 
         private const val SleepTimerNotificationId = 1002
         private const val SleepTimerNotificationChannelId = "sleep_timer_channel_id"
+
+        internal const val LockscreenPlayerNotificationId = 1003
+        private const val LockscreenPlayerNotificationChannelId = "lockscreen_player_channel_id"
+
+        private const val MaxPersistedQueueItems = 500
+        private const val MaxPersistedQueueRadius = MaxPersistedQueueItems / 2
+        private const val SyncSaveTimeoutMs = 400L
+
+        @Volatile
+        private var suppressQueueSaveForRestore: Boolean = false
+
+        internal fun suppressQueueSaveForRestore(suppress: Boolean = true) {
+            suppressQueueSaveForRestore = suppress
+        }
 
         private val cacheLock = Any()
 

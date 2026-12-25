@@ -11,4 +11,8 @@ interface TransportFactory {
 
     @OptIn(UnstableApi::class)
     fun createPlaybackHttpDataSourceFactory(context: Context): HttpDataSource.Factory
+
+    @OptIn(UnstableApi::class)
+    fun createDownloadHttpDataSourceFactory(context: Context): HttpDataSource.Factory =
+        createPlaybackHttpDataSourceFactory(context)
 }

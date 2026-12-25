@@ -65,17 +65,17 @@ fun ColorPalette.glassTokens(
         isAmoled -> {
             baseFill = if (hasLiveBackdrop) {
                 when (elevation) {
-                    GlassElevation.Subtle -> Color.White.copy(alpha = 0.08f)
-                    GlassElevation.Default -> Color.White.copy(alpha = 0.11f)
-                    GlassElevation.Elevated -> Color.White.copy(alpha = 0.15f)
-                    GlassElevation.Accent -> accent.copy(alpha = 0.72f)
+                    GlassElevation.Subtle -> Color(0xFF121318).copy(alpha = 0.55f)
+                    GlassElevation.Default -> Color(0xFF121318).copy(alpha = 0.68f)
+                    GlassElevation.Elevated -> Color(0xFF121318).copy(alpha = 0.78f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.78f)
                 }
             } else {
                 when (elevation) {
-                    GlassElevation.Subtle -> Color(0xFF121318).copy(alpha = 0.68f)
-                    GlassElevation.Default -> Color(0xFF121318).copy(alpha = 0.78f)
-                    GlassElevation.Elevated -> Color(0xFF121318).copy(alpha = 0.88f)
-                    GlassElevation.Accent -> accent.copy(alpha = 0.80f)
+                    GlassElevation.Subtle -> Color(0xFF121318).copy(alpha = 0.80f)
+                    GlassElevation.Default -> Color(0xFF121318).copy(alpha = 0.88f)
+                    GlassElevation.Elevated -> Color(0xFF121318).copy(alpha = 0.94f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.84f)
                 }
             }
             borderStart = if (isAccent) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.20f)
@@ -86,11 +86,20 @@ fun ColorPalette.glassTokens(
         }
 
         isDark -> {
-            baseFill = when (elevation) {
-                GlassElevation.Subtle -> background1.copy(alpha = 0.58f)
-                GlassElevation.Default -> background2.copy(alpha = 0.62f)
-                GlassElevation.Elevated -> background2.copy(alpha = 0.78f)
-                GlassElevation.Accent -> accent.copy(alpha = 0.76f)
+            baseFill = if (hasLiveBackdrop) {
+                when (elevation) {
+                    GlassElevation.Subtle -> background1.copy(alpha = 0.64f)
+                    GlassElevation.Default -> background2.copy(alpha = 0.74f)
+                    GlassElevation.Elevated -> background2.copy(alpha = 0.82f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.80f)
+                }
+            } else {
+                when (elevation) {
+                    GlassElevation.Subtle -> background1.copy(alpha = 0.82f)
+                    GlassElevation.Default -> background2.copy(alpha = 0.88f)
+                    GlassElevation.Elevated -> background2.copy(alpha = 0.94f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.86f)
+                }
             }
             borderStart = if (isAccent) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.20f)
             borderMid = if (isAccent) Color.White.copy(alpha = 0.04f) else Color.Transparent
@@ -100,11 +109,20 @@ fun ColorPalette.glassTokens(
         }
 
         else -> {
-            baseFill = when (elevation) {
-                GlassElevation.Subtle -> Color.White.copy(alpha = 0.58f)
-                GlassElevation.Default -> Color.White.copy(alpha = 0.68f)
-                GlassElevation.Elevated -> background1.copy(alpha = 0.80f)
-                GlassElevation.Accent -> accent.copy(alpha = 0.84f)
+            baseFill = if (hasLiveBackdrop) {
+                when (elevation) {
+                    GlassElevation.Subtle -> Color.White.copy(alpha = 0.68f)
+                    GlassElevation.Default -> Color.White.copy(alpha = 0.76f)
+                    GlassElevation.Elevated -> background1.copy(alpha = 0.84f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.86f)
+                }
+            } else {
+                when (elevation) {
+                    GlassElevation.Subtle -> Color.White.copy(alpha = 0.84f)
+                    GlassElevation.Default -> Color.White.copy(alpha = 0.90f)
+                    GlassElevation.Elevated -> background1.copy(alpha = 0.95f)
+                    GlassElevation.Accent -> accent.copy(alpha = 0.92f)
+                }
             }
             borderStart = if (isAccent) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.62f)
             borderMid = if (isAccent) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)
@@ -114,16 +132,8 @@ fun ColorPalette.glassTokens(
         }
     }
 
-    val adjustedFill = if (hasLiveBackdrop || isAmoled) {
-        baseFill
-    } else if (isAccent) {
-        baseFill.copy(alpha = (baseFill.alpha + 0.08f).coerceAtMost(0.94f))
-    } else {
-        baseFill.copy(alpha = (baseFill.alpha + 0.10f).coerceAtMost(0.90f))
-    }
-
     return GlassTokens(
-        fill = adjustedFill,
+        fill = baseFill,
         borderStart = borderStart,
         borderMid = borderMid,
         borderEnd = borderEnd,
@@ -150,10 +160,11 @@ fun Modifier.glassSurface(
     elevation: GlassElevation = GlassElevation.Default,
     solidColor: Color? = null,
     enabled: Boolean = true,
-    backdropBlurRadius: Dp = 20.dp,
+    backdropBlurRadius: Dp = 28.dp,
     borderWidth: Dp? = null,
     topEdgeOnly: Boolean = false,
-    fillAlphaOverride: Float? = null
+    fillAlphaOverride: Float? = null,
+    useBackdropBlur: Boolean = false
 ): Modifier {
     if (!enabled || LocalSurfaceStyle.current == SurfaceStyle.Solid) {
         return this
@@ -163,7 +174,8 @@ fun Modifier.glassSurface(
 
     val colorPalette = LocalAppearance.current.colorPalette
     val backdrop = LocalGlassBackdropProvider.current
-    val baseTokens = colorPalette.glassTokens(elevation, hasLiveBackdrop = backdrop != null)
+    val shouldApplyBackdropBlur = useBackdropBlur && backdrop != null
+    val baseTokens = colorPalette.glassTokens(elevation, hasLiveBackdrop = shouldApplyBackdropBlur)
     val tokens = if (fillAlphaOverride != null) {
         baseTokens.copy(fill = baseTokens.fill.copy(alpha = fillAlphaOverride.coerceIn(0f, 1f)))
     } else {
@@ -194,7 +206,7 @@ fun Modifier.glassSurface(
     return this
         .clip(shape)
         .let { mod ->
-            if (backdrop != null) {
+            if (shouldApplyBackdropBlur) {
                 with(backdrop) { mod.applyBackdrop(shape, backdropBlurRadius) }
             } else {
                 mod

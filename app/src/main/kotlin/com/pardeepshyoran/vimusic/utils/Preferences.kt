@@ -65,6 +65,7 @@ const val mobileAudioQualityKey = "mobileAudioQuality"
 const val downloadAudioQualityKey = "downloadAudioQuality"
 const val preferredAudioCodecKey = "preferredAudioCodec"
 const val downloadOnMobileDataKey = "downloadOnMobileData"
+const val exportDownloadsToDeviceKey = "exportDownloadsToDevice"
 const val lyricsProviderOrderKey = "lyricsProviderOrder"
 const val trendingRegionKey = "trendingRegion"
 

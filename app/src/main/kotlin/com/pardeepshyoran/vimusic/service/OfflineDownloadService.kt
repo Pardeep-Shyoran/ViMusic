@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
+import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.Database
 import com.pardeepshyoran.vimusic.R
 import com.pardeepshyoran.vimusic.enums.AudioCodec
@@ -108,15 +109,21 @@ class OfflineDownloadService : DownloadService(
                     )
                     queuedCount++
                 }.onFailure { error ->
-                    Log.w(TAG, "Failed to enqueue download for $normalizedId", error)
+                    if (BuildConfig.DEBUG) {
+                        Log.w(TAG, "Failed to enqueue download for $normalizedId", error)
+                    } else {
+                        Log.w(TAG, "Failed to enqueue download: ${error::class.java.simpleName}")
+                    }
                 }
             }
 
             if (queuedCount > 0) {
-                val message = if (queuedCount == 1) {
-                    "Download queued"
-                } else {
-                    "Queued $queuedCount downloads"
+                val waitingForWifi = OfflineDownloadStore.isWaitingForUnmeteredWifi(appContext)
+                val message = when {
+                    waitingForWifi ->
+                        "Queued — waiting for Wi-Fi (enable mobile data in Settings → Cache)"
+                    queuedCount == 1 -> "Download queued"
+                    else -> "Queued $queuedCount downloads"
                 }
                 context.toast(message)
             }
@@ -132,7 +139,11 @@ class OfflineDownloadService : DownloadService(
                     /* foreground = */ false
                 )
             }.onFailure { error ->
-                Log.w(TAG, "Failed to remove download for $normalizedId", error)
+                if (BuildConfig.DEBUG) {
+                    Log.w(TAG, "Failed to remove download for $normalizedId", error)
+                } else {
+                    Log.w(TAG, "Failed to remove download: ${error::class.java.simpleName}")
+                }
             }
         }
 

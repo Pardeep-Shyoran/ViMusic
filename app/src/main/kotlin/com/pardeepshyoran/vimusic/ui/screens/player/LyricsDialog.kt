@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,7 +74,11 @@ import com.pardeepshyoran.vimusic.ui.components.themed.TextFieldDialog
 import com.pardeepshyoran.vimusic.ui.components.themed.TextPlaceholder
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.glassBackdropSource
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropState
 import com.pardeepshyoran.vimusic.ui.styling.shimmer
 import com.pardeepshyoran.vimusic.utils.DEFAULT_LYRICS_FONT_SIZE_SP
 import com.pardeepshyoran.vimusic.utils.MAX_LYRICS_FONT_SIZE_SP
@@ -152,40 +157,49 @@ fun LyricsDialog(
         }
 
         val mediaMetadata = mediaMetadataProvider()
+        val backdropState = rememberGlassBackdropState()
+        val backdropProvider = rememberGlassBackdropProvider(backdropState)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colorPalette.background0)
         ) {
-            AsyncImage(
-                model = mediaMetadata.artworkUri.thumbnail(512),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.16f)
-                    .let {
-                        if (isAtLeastAndroid12) {
-                            it.blur(24.dp)
-                        } else {
-                            it
-                        }
-                    }
-            )
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to colorPalette.background0.copy(alpha = 0.72f),
-                            0.5f to colorPalette.background0.copy(alpha = 0.58f),
-                            1f to colorPalette.background0.copy(alpha = 0.90f)
-                        )
-                    )
-            )
+                    .glassBackdropSource(backdropState)
+            ) {
+                AsyncImage(
+                    model = mediaMetadata.artworkUri.thumbnail(512),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.16f)
+                        .let {
+                            if (isAtLeastAndroid12) {
+                                it.blur(24.dp)
+                            } else {
+                                it
+                            }
+                        }
+                )
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to colorPalette.background0.copy(alpha = 0.72f),
+                                0.5f to colorPalette.background0.copy(alpha = 0.58f),
+                                1f to colorPalette.background0.copy(alpha = 0.90f)
+                            )
+                        )
+                )
+            }
+
+            CompositionLocalProvider(LocalGlassBackdropProvider provides backdropProvider) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -235,7 +249,8 @@ fun LyricsDialog(
                                 .glassSurface(
                                     shape = RoundedCornerShape(8.dp),
                                     elevation = GlassElevation.Subtle,
-                                    solidColor = colorPalette.background1
+                                    solidColor = colorPalette.background1,
+                                    useBackdropBlur = true
                                 )
                                 .padding(horizontal = 6.dp, vertical = 3.dp)
                         )
@@ -249,7 +264,8 @@ fun LyricsDialog(
                             .glassSurface(
                                 shape = RoundedCornerShape(16.dp),
                                 elevation = GlassElevation.Elevated,
-                                solidColor = colorPalette.background1
+                                solidColor = colorPalette.background1,
+                                useBackdropBlur = true
                             )
                             .clickable {
                                 state.isShowingSynchronizedLyrics = !state.isShowingSynchronizedLyrics
@@ -326,7 +342,8 @@ fun LyricsDialog(
                                 .glassSurface(
                                     shape = RoundedCornerShape(12.dp),
                                     elevation = GlassElevation.Subtle,
-                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f),
+                                    useBackdropBlur = true
                                 )
                                 .padding(all = 8.dp)
                         )
@@ -347,7 +364,8 @@ fun LyricsDialog(
                                 .glassSurface(
                                     shape = RoundedCornerShape(12.dp),
                                     elevation = GlassElevation.Subtle,
-                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f),
+                                    useBackdropBlur = true
                                 )
                                 .padding(all = 8.dp)
                         )
@@ -382,7 +400,8 @@ fun LyricsDialog(
                                 .glassSurface(
                                     shape = RoundedCornerShape(12.dp),
                                     elevation = GlassElevation.Subtle,
-                                    solidColor = colorPalette.background1.copy(alpha = 0.85f)
+                                    solidColor = colorPalette.background1.copy(alpha = 0.85f),
+                                    useBackdropBlur = true
                                 )
                                 .padding(all = 8.dp)
                         )
@@ -552,7 +571,8 @@ fun LyricsDialog(
                                 shape = RectangleShape,
                                 elevation = GlassElevation.Elevated,
                                 solidColor = colorPalette.background1.copy(alpha = 0.72f),
-                                topEdgeOnly = true
+                                topEdgeOnly = true,
+                                useBackdropBlur = true
                             )
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -607,7 +627,8 @@ fun LyricsDialog(
                             shape = RectangleShape,
                             elevation = GlassElevation.Elevated,
                             solidColor = colorPalette.background1.copy(alpha = 0.85f),
-                            topEdgeOnly = true
+                            topEdgeOnly = true,
+                            useBackdropBlur = true
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
@@ -716,6 +737,7 @@ fun LyricsDialog(
                         )
                     }
                 }
+            }
             }
         }
     }

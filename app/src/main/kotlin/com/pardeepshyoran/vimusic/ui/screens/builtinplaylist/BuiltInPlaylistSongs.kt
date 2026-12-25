@@ -267,8 +267,10 @@ fun BuiltInPlaylistSongs(
                                             val pct = downloadSnapshot.percentDownloaded.takeIf { it >= 0f }?.roundToInt()
                                             if (pct != null) "$pct%" else "..."
                                         }
-                                        downloadSnapshot.isQueued -> "Queued"
-                                        downloadSnapshot.isFailed -> "Failed"
+                                        downloadSnapshot.isQueued -> {
+                                            if (OfflineDownloadStore.isWaitingForUnmeteredWifi(context)) "Wi-Fi" else "Queued"
+                                        }
+                                        downloadSnapshot.isFailed -> downloadSnapshot.failureMessage ?: "Failed"
                                         else -> ""
                                     }
                                     if (statusText.isNotEmpty()) {

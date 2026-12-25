@@ -1,7 +1,10 @@
 package com.pardeepshyoran.vimusic.ui.screens.settings
 
+import android.Manifest
 import android.text.format.Formatter
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -31,6 +34,7 @@ import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.LocalPlayerServiceBinder
 import com.pardeepshyoran.vimusic.enums.CoilDiskCacheMaxSize
 import com.pardeepshyoran.vimusic.enums.ExoPlayerDiskCacheMaxSize
+import com.pardeepshyoran.vimusic.service.DeviceAudioExporter
 import com.pardeepshyoran.vimusic.service.OfflineDownloadService
 import com.pardeepshyoran.vimusic.service.OfflineDownloadStore
 import com.pardeepshyoran.vimusic.ui.components.themed.ConfirmationDialog
@@ -39,6 +43,7 @@ import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.utils.coilDiskCacheMaxSizeKey
 import com.pardeepshyoran.vimusic.utils.downloadOnMobileDataKey
 import com.pardeepshyoran.vimusic.utils.exoPlayerDiskCacheMaxSizeKey
+import com.pardeepshyoran.vimusic.utils.exportDownloadsToDeviceKey
 import com.pardeepshyoran.vimusic.utils.rememberPreference
 import com.pardeepshyoran.vimusic.utils.toast
 import kotlinx.coroutines.Dispatchers
@@ -72,10 +77,57 @@ fun CacheSettings() {
     var downloadsBytesUsed by remember { mutableLongStateOf(0L) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    var downloadOnMobileData by rememberPreference(downloadOnMobileDataKey, false)
+    var downloadOnMobileData by rememberPreference(downloadOnMobileDataKey, true)
+    var exportDownloadsToDevice by rememberPreference(exportDownloadsToDeviceKey, true)
+    var isExporting by remember { mutableStateOf(false) }
+    var pendingBulkExportAfterPermission by remember { mutableStateOf(false) }
+
     val downloadsMap by OfflineDownloadStore.downloads.collectAsState()
-    val completedDownloadsCount = remember(downloadsMap) {
-        downloadsMap.values.count { it.isCompleted }
+    val completedDownloadIds = remember(downloadsMap) {
+        downloadsMap.values.filter { it.isCompleted }.map { it.id }
+    }
+    val completedDownloadsCount = completedDownloadIds.size
+
+    fun runBulkExport() {
+        if (isExporting || completedDownloadIds.isEmpty()) return
+        isExporting = true
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                DeviceAudioExporter.exportAllCompleted(
+                    context = context,
+                    downloadCache = OfflineDownloadStore.sharedDownloadCache(context),
+                    mediaIds = completedDownloadIds,
+                )
+            }
+            isExporting = false
+            val message = when {
+                result.permissionRequired -> "Storage permission required to export"
+                result.exportedCount == 0 && result.failedCount == 0 ->
+                    "All ${result.skippedCount} songs already in Music/ViMusic"
+                result.failedCount > 0 ->
+                    "Exported ${result.exportedCount}, skipped ${result.skippedCount}, failed ${result.failedCount}"
+                result.skippedCount > 0 ->
+                    "Exported ${result.exportedCount} songs (${result.skippedCount} already saved)"
+                else -> "Exported ${result.exportedCount} songs to Music/ViMusic"
+            }
+            context.toast(message)
+        }
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val runBulk = pendingBulkExportAfterPermission
+        pendingBulkExportAfterPermission = false
+        if (granted) {
+            if (runBulk) {
+                runBulkExport()
+            } else {
+                exportDownloadsToDevice = true
+            }
+        } else {
+            context.toast("Storage permission is needed to save files to Music/ViMusic")
+        }
     }
 
     var isClearingImageCache by remember { mutableStateOf(false) }
@@ -139,7 +191,7 @@ fun CacheSettings() {
 
     if (isDeletingDownloads) {
         ConfirmationDialog(
-            text = "Delete all permanently downloaded songs? This cannot be undone.",
+            text = "Delete all permanently downloaded songs from ViMusic? Files already exported to Music/ViMusic/ will be kept.",
             onDismiss = { isDeletingDownloads = false },
             onConfirm = {
                 isDeletingDownloads = false
@@ -240,10 +292,42 @@ fun CacheSettings() {
             onCheckedChange = { downloadOnMobileData = it }
         )
 
+        SwitchSettingEntry(
+            title = "Save to Music folder",
+            text = "Auto-copy completed downloads to Music/ViMusic/ for Files & other music apps",
+            isChecked = exportDownloadsToDevice,
+            onCheckedChange = { enabled ->
+                if (enabled && !DeviceAudioExporter.hasLegacyStoragePermission(context)) {
+                    pendingBulkExportAfterPermission = false
+                    legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    exportDownloadsToDevice = enabled
+                }
+            }
+        )
+
+        SettingsEntry(
+            title = "Export existing downloads",
+            text = when {
+                isExporting -> "Exporting to Music/ViMusic/..."
+                completedDownloadsCount > 0 -> "Copy $completedDownloadsCount saved songs to Music/ViMusic/ (skips duplicates)"
+                else -> "No completed downloads to export"
+            },
+            isEnabled = completedDownloadsCount > 0 && !isExporting,
+            onClick = {
+                if (!DeviceAudioExporter.hasLegacyStoragePermission(context)) {
+                    pendingBulkExportAfterPermission = true
+                    legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    runBulkExport()
+                }
+            }
+        )
+
         SettingsEntry(
             title = "Delete all downloads",
             text = if (downloadsMap.isNotEmpty()) {
-                "Remove all saved offline songs"
+                "Remove all saved offline songs from ViMusic"
             } else {
                 "No offline downloads"
             },

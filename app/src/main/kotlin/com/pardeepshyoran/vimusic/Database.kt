@@ -147,7 +147,7 @@ interface Database {
     @RewriteQueriesToDropUnusedColumns
     fun favorites(): Flow<List<Song>>
 
-    @Query("SELECT * FROM QueuedMediaItem")
+    @Query("SELECT * FROM QueuedMediaItem ORDER BY id")
     fun queue(): List<QueuedMediaItem>
 
     @Query("DELETE FROM QueuedMediaItem")
@@ -164,6 +164,9 @@ interface Database {
 
     @Query("SELECT * FROM Song WHERE id = :id")
     fun song(id: String): Flow<Song?>
+
+    @Query("SELECT * FROM Song WHERE id = :id")
+    fun songOnce(id: String): Song?
 
     @Query("SELECT likedAt FROM Song WHERE id = :songId")
     fun likedAt(songId: String): Flow<Long?>
@@ -498,6 +501,14 @@ interface Database {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     fun insert(queuedMediaItems: List<QueuedMediaItem>)
+
+    @Transaction
+    fun replaceQueue(items: List<QueuedMediaItem>) {
+        clearQueue()
+        if (items.isNotEmpty()) {
+            insert(items)
+        }
+    }
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insertSongPlaylistMaps(songPlaylistMaps: List<SongPlaylistMap>)
@@ -889,9 +900,10 @@ object Converters {
         }.getOrNull()
     }
 
-    @TypeConverter
-    fun mediaItemToByteArray(mediaItem: MediaItem?): ByteArray? {
-        return mediaItem?.toBundleIncludeLocalConfiguration(MediaLibraryInfo.INTERFACE_VERSION)?.let { persistableBundle ->
+    private const val MAX_SERIALIZED_MEDIA_ITEM_BYTES = 64 * 1024
+
+    private fun serializeMediaItem(mediaItem: MediaItem): ByteArray? =
+        mediaItem.toBundleIncludeLocalConfiguration(MediaLibraryInfo.INTERFACE_VERSION).let { persistableBundle ->
             runCatching {
                 val parcel = Parcel.obtain()
                 try {
@@ -902,6 +914,22 @@ object Converters {
                 }
             }.getOrNull()
         }
+
+    @TypeConverter
+    fun mediaItemToByteArray(mediaItem: MediaItem?): ByteArray? {
+        if (mediaItem == null) return null
+        val bytes = serializeMediaItem(mediaItem) ?: return null
+        if (bytes.size <= MAX_SERIALIZED_MEDIA_ITEM_BYTES) return bytes
+
+        val stripped = mediaItem.buildUpon()
+            .setMediaMetadata(
+                mediaItem.mediaMetadata.buildUpon()
+                    .setExtras(null)
+                    .build()
+            )
+            .build()
+        val strippedBytes = serializeMediaItem(stripped) ?: return null
+        return strippedBytes.takeIf { it.size <= MAX_SERIALIZED_MEDIA_ITEM_BYTES }
     }
 }
 

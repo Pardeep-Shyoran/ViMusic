@@ -2,11 +2,7 @@ package com.pardeepshyoran.vimusic.ui.screens.player
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -60,6 +56,7 @@ import com.pardeepshyoran.vimusic.ui.components.themed.IconButton
 import com.pardeepshyoran.vimusic.ui.screens.artistRoute
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.favoritesIcon
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
@@ -104,15 +101,10 @@ fun Controls(
         mutableStateOf<Long?>(null)
     }
 
-    val shouldBePlayingTransition = updateTransition(
-        targetState = shouldBePlaying,
-        label = "shouldBePlaying"
-    )
-
-    val playButtonRadius by shouldBePlayingTransition.animateDp(
-        transitionSpec = { tween(durationMillis = 100, easing = LinearEasing) },
-        label = "playButtonRadius",
-        targetValueByState = { if (it) 16.dp else 32.dp }
+    val playButtonRadius by animateDpAsState(
+        targetValue = if (shouldBePlaying) 16.dp else 32.dp,
+        animationSpec = PillMotion.CornerSpring,
+        label = "playButtonRadius"
     )
 
     val onTogglePlayPause = {

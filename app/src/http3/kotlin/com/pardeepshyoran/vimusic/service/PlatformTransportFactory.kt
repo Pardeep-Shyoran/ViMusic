@@ -43,4 +43,7 @@ object PlatformTransportFactory : TransportFactory {
             }
         )
     }
+
+    override fun createDownloadHttpDataSourceFactory(context: Context): HttpDataSource.Factory =
+        KatHttp3PlaybackClient.downloadFallbackFactory
 }

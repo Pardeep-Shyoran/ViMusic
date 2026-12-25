@@ -810,6 +810,15 @@ internal object KatHttp3PlaybackClient {
 
     val fallbackFactory: HttpDataSource.Factory = OkHttpDataSource.Factory(fallbackClient)
 
+    private val downloadFallbackClient = fallbackClient.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    val downloadFallbackFactory: HttpDataSource.Factory =
+        OkHttpDataSource.Factory(downloadFallbackClient)
+
     fun acquire(context: Context): KatHttp3Client = synchronized(this) {
         val generation = current ?: ClientGeneration(create(context.applicationContext)).also {
             current = it

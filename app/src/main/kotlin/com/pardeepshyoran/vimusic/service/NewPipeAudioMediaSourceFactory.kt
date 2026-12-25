@@ -25,6 +25,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import com.pardeepshyoran.vimusic.extractor.AudioStreamPreference
 import com.pardeepshyoran.vimusic.extractor.NewPipeAudioResult
 import com.pardeepshyoran.vimusic.extractor.NewPipeExtractorClient
+import com.pardeepshyoran.vimusic.extractor.ResolvedStreamCache
 import com.pardeepshyoran.vimusic.extractor.extractYouTubeVideoId
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
@@ -118,6 +119,7 @@ class NewPipeAudioMediaSourceFactory(
 
     fun invalidatePreloadedStream(videoId: String) {
         val normalizedId = extractYouTubeVideoId(videoId) ?: videoId
+        ResolvedStreamCache.invalidate(normalizedId)
         synchronized(preloadedResultsLock) {
             preloadedResults.keys.removeAll { it == normalizedId || it.startsWith("$normalizedId:") }
         }

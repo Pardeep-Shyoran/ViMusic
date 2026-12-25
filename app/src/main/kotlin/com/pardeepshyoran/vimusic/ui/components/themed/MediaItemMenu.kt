@@ -1058,8 +1058,12 @@ fun MediaItemMenu(
                             val pct = downloadSnapshot.percentDownloaded.takeIf { it >= 0f }?.roundToInt()
                             "Cancel download" to if (pct != null) "Downloading ($pct%)" else "Downloading..."
                         }
-                        downloadSnapshot.isQueued -> "Cancel download" to "Queued (waiting for network)"
-                        downloadSnapshot.isFailed -> "Retry download" to "Download failed"
+                        downloadSnapshot.isQueued -> "Cancel download" to if (OfflineDownloadStore.isWaitingForUnmeteredWifi(context)) {
+                            "Waiting for Wi-Fi"
+                        } else {
+                            "Queued"
+                        }
+                        downloadSnapshot.isFailed -> "Retry download" to (downloadSnapshot.failureMessage ?: "Download failed")
                         else -> "Download" to null
                     }
 

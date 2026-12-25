@@ -56,14 +56,15 @@ fun Scaffold(
                 }
 
                 val animationSpec = spring(
-                    dampingRatio = 0.9f,
-                    stiffness = Spring.StiffnessLow,
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
                     visibilityThreshold = IntOffset.VisibilityThreshold
                 )
 
                 slideIntoContainer(slideDirection, animationSpec) togetherWith
-                        slideOutOfContainer(slideDirection, animationSpec)
+                    slideOutOfContainer(slideDirection, animationSpec)
             },
+            label = "scaffoldTabContent",
             content = content
         )
     }

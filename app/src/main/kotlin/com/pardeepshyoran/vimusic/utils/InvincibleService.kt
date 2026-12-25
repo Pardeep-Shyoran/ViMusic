@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.os.Binder
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
@@ -77,7 +78,11 @@ abstract class InvincibleService : Service() {
                 Intent.ACTION_SCREEN_ON -> handler.post(this)
                 Intent.ACTION_SCREEN_OFF -> notification()?.let { notification ->
                     handler.removeCallbacks(this)
-                    startForeground(notificationId, notification)
+                    runCatching {
+                        startForeground(notificationId, notification)
+                    }.onFailure { error ->
+                        Log.w("InvincibleService", "Unable to start foreground service on screen off", error)
+                    }
                 }
             }
         }
@@ -103,7 +108,10 @@ abstract class InvincibleService : Service() {
         fun stop() {
             if (isStarted) {
                 handler.removeCallbacks(this)
-                unregisterReceiver(this)
+                runCatching { unregisterReceiver(this) }
+                    .onFailure { error ->
+                        Log.w("InvincibleService", "Unable to unregister invincibility receiver", error)
+                    }
                 isStarted = false
             }
         }
@@ -111,12 +119,20 @@ abstract class InvincibleService : Service() {
         override fun run() {
             if (shouldBeInvincible() && isAllowedToStartForegroundServices) {
                 notification()?.let { notification ->
-                    startForeground(notificationId, notification)
-                    ServiceCompat.stopForeground(
-                        this@InvincibleService,
-                        ServiceCompat.STOP_FOREGROUND_DETACH
-                    )
-                    handler.postDelayed(this, intervalMs)
+                    val started = runCatching {
+                        startForeground(notificationId, notification)
+                        ServiceCompat.stopForeground(
+                            this@InvincibleService,
+                            ServiceCompat.STOP_FOREGROUND_DETACH
+                        )
+                    }.onFailure { error ->
+                        Log.w("InvincibleService", "Stopping invincibility retries after foreground rejection", error)
+                    }.isSuccess
+                    if (started) {
+                        handler.postDelayed(this, intervalMs)
+                    } else {
+                        stop()
+                    }
                 }
             }
         }

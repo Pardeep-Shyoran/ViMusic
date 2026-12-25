@@ -1,6 +1,8 @@
 package com.pardeepshyoran.vimusic.ui.screens.stats
 
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +33,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,10 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Shape
 import androidx.sqlite.db.SimpleSQLiteQuery
 import java.util.Locale
@@ -61,8 +70,10 @@ import com.pardeepshyoran.vimusic.ui.components.themed.NonQueuedMediaItemMenu
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.px
+import kotlinx.coroutines.launch
 import com.pardeepshyoran.vimusic.utils.ListeningEvent
 import com.pardeepshyoran.vimusic.utils.ListeningStatsMath
 import com.pardeepshyoran.vimusic.utils.RankedArtistStat
@@ -202,34 +213,93 @@ fun ListeningStatsScreen(onBack: () -> Unit) {
             }
 
             item(key = "period_selector") {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val density = LocalDensity.current
+                val trackShape = RoundedCornerShape(22.dp)
+                val pillShape = RoundedCornerShape(18.dp)
+                val tabBounds = remember { mutableStateMapOf<StatsPeriod, Pair<Float, Float>>() }
+                val leftAnim = remember { Animatable(0f) }
+                val rightAnim = remember { Animatable(0f) }
+                var pillInitialized by remember { mutableStateOf(false) }
+
+                val targetBounds = tabBounds[selectedPeriod]
+                LaunchedEffect(selectedPeriod, targetBounds) {
+                    val (targetLeft, targetRight) = targetBounds ?: return@LaunchedEffect
+                    if (!pillInitialized) {
+                        leftAnim.snapTo(targetLeft)
+                        rightAnim.snapTo(targetRight)
+                        pillInitialized = true
+                    } else {
+                        val movingRight = targetLeft >= leftAnim.value
+                        if (movingRight) {
+                            launch { rightAnim.animateTo(targetRight, PillMotion.ElasticLeadSpring) }
+                            launch { leftAnim.animateTo(targetLeft, PillMotion.ElasticTrailSpring) }
+                        } else {
+                            launch { leftAnim.animateTo(targetLeft, PillMotion.ElasticLeadSpring) }
+                            launch { rightAnim.animateTo(targetRight, PillMotion.ElasticTrailSpring) }
+                        }
+                    }
+                }
+
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .glassSurface(
+                            shape = trackShape,
+                            elevation = GlassElevation.Subtle,
+                            solidColor = colorPalette.background1
+                        )
+                        .padding(4.dp)
                 ) {
-                    StatsPeriod.entries.forEach { period ->
-                        val isSelected = period == selectedPeriod
+                    if (pillInitialized && rightAnim.value > leftAnim.value) {
+                        val pillWidthDp = with(density) { (rightAnim.value - leftAnim.value).coerceAtLeast(0f).toDp() }
                         Box(
-                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .weight(1f)
+                                .offset { IntOffset(x = leftAnim.value.roundToInt(), y = 0) }
+                                .width(pillWidthDp)
+                                .height(36.dp)
+                                .align(Alignment.CenterStart)
                                 .glassSurface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    elevation = if (isSelected) GlassElevation.Accent else GlassElevation.Subtle,
-                                    solidColor = if (isSelected) colorPalette.accent else colorPalette.background1
+                                    shape = pillShape,
+                                    elevation = GlassElevation.Accent,
+                                    solidColor = colorPalette.accent
                                 )
-                                .clickable { selectedPeriod = period }
-                                .padding(vertical = 10.dp, horizontal = 12.dp)
-                        ) {
-                            BasicText(
-                                text = period.label,
-                                style = typography.xs.semiBold.color(
-                                    if (isSelected) colorPalette.onAccent else colorPalette.textSecondary
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        StatsPeriod.entries.forEach { period ->
+                            val isSelected = period == selectedPeriod
+                            val textColor by animateColorAsState(
+                                targetValue = if (isSelected) colorPalette.onAccent else colorPalette.textSecondary,
+                                label = "statsPeriodTextColor"
                             )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .onGloballyPositioned { coords ->
+                                        val start = coords.positionInParent().x
+                                        val next = start to (start + coords.size.width.toFloat())
+                                        if (tabBounds[period] != next) {
+                                            tabBounds[period] = next
+                                        }
+                                    }
+                                    .clip(pillShape)
+                                    .clickable { selectedPeriod = period }
+                                    .padding(horizontal = 12.dp)
+                            ) {
+                                BasicText(
+                                    text = period.label,
+                                    style = typography.xs.semiBold.color(textColor),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

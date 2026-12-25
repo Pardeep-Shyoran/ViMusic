@@ -3,6 +3,8 @@ package com.pardeepshyoran.vimusic.ui.screens.player
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
@@ -12,6 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +54,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,13 +94,17 @@ import com.pardeepshyoran.vimusic.ui.modifiers.swipeToClose
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
-import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
+import com.pardeepshyoran.vimusic.ui.styling.LocalGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.elevatedPlayerBarSurface
+import com.pardeepshyoran.vimusic.ui.styling.glassBackdropSource
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.onOverlay
 import com.pardeepshyoran.vimusic.ui.styling.px
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropState
 import com.pardeepshyoran.vimusic.utils.DisposableListener
 import com.pardeepshyoran.vimusic.utils.autoQueueRadioKey
 import com.pardeepshyoran.vimusic.utils.enqueue
@@ -138,13 +148,15 @@ fun Queue(
     BottomSheet(
         state = layoutState,
         modifier = modifier,
+        collapsedHorizontalPadding = Dimensions.floatingPillHorizontalPadding,
+        collapsedBottomPadding = Dimensions.floatingPillBottomPadding,
+        collapsedCornerRadius = Dimensions.floatingPillCornerRadius,
+        expandedCornerRadius = 12.dp,
         collapsedContent = {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontalBottomPaddingValues)
-                    .padding(horizontal = Dimensions.floatingPillHorizontalPadding)
-                    .padding(bottom = Dimensions.floatingPillBottomPadding)
             ) {
                 Box(
                     modifier = Modifier
@@ -154,7 +166,7 @@ fun Queue(
                             elevation = GlassElevation.Elevated,
                             solidColor = backgroundColorProvider(),
                             topEdgeOnly = false,
-                            fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.90f else 0.86f
+                            useBackdropBlur = true
                         )
                 ) {
                     Row(
@@ -264,6 +276,8 @@ fun Queue(
 
         val musicBarsTransition = updateTransition(targetState = mediaItemIndex, label = "")
         val glassEnabled = isGlassSurface
+        val queueListBackdropState = rememberGlassBackdropState()
+        val queueListBackdropProvider = rememberGlassBackdropProvider(queueListBackdropState)
 
         Box(
             modifier = Modifier
@@ -271,11 +285,17 @@ fun Queue(
                     shape = shape,
                     elevation = GlassElevation.Elevated,
                     solidColor = colorPalette.background1,
-                    topEdgeOnly = true
+                    topEdgeOnly = true,
+                    useBackdropBlur = true
                 )
                 .fillMaxSize()
         ) {
-            ReorderingLazyColumn(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassBackdropSource(queueListBackdropState)
+            ) {
+                ReorderingLazyColumn(
                 reorderingState = reorderingState,
                 contentPadding = windowInsets
                     .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom)
@@ -550,6 +570,8 @@ fun Queue(
                     }
                 }
 
+            }
+
             FloatingActionsContainerWithScrollToTop(
                 lazyListState = reorderingState.lazyListState,
                 iconId = R.drawable.shuffle,
@@ -567,27 +589,30 @@ fun Queue(
             )
 
             val pillShape = RoundedCornerShape(Dimensions.floatingPillCornerRadius)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontalBottomPaddingValues)
-                    .padding(
-                        start = Dimensions.floatingPillHorizontalPadding,
-                        end = Dimensions.floatingPillHorizontalPadding,
-                        bottom = Dimensions.floatingPillBottomPadding
-                    )
-                    .height(Dimensions.collapsedPlayer)
-                    .glassSurface(
-                        shape = pillShape,
-                        elevation = GlassElevation.Elevated,
-                        solidColor = colorPalette.elevatedBackground2,
-                        topEdgeOnly = false,
-                        fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.92f else 0.88f
-                    )
-                    .clickable(onClick = layoutState::collapseSoft)
-                    .padding(horizontal = 12.dp)
+            CompositionLocalProvider(
+                LocalGlassBackdropProvider provides queueListBackdropProvider
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontalBottomPaddingValues)
+                        .padding(
+                            start = Dimensions.floatingPillHorizontalPadding,
+                            end = Dimensions.floatingPillHorizontalPadding,
+                            bottom = Dimensions.floatingPillBottomPadding
+                        )
+                        .height(Dimensions.collapsedPlayer)
+                        .glassSurface(
+                            shape = pillShape,
+                            elevation = GlassElevation.Elevated,
+                            solidColor = colorPalette.elevatedBackground2,
+                            topEdgeOnly = false,
+                            useBackdropBlur = true
+                        )
+                        .clickable(onClick = layoutState::collapseSoft)
+                        .padding(horizontal = 12.dp)
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -728,6 +753,7 @@ fun Queue(
                         }
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
+                }
             }
         }
     }
@@ -743,18 +769,40 @@ private fun QueueIconToggle(
     modifier: Modifier = Modifier
 ) {
     val colorPalette = LocalAppearance.current.colorPalette
-    val iconColor = if (state) colorPalette.onAccent else colorPalette.textSecondary
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = PillMotion.FloatSpring,
+        label = "queueToggleScale"
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (state) colorPalette.onAccent else colorPalette.textSecondary,
+        label = "queueToggleIconColor"
+    )
+    val backgroundColor by animateColorAsState(
+        targetValue = if (state) colorPalette.accent else inactiveBackgroundColor,
+        label = "queueToggleBgColor"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .size(38.dp)
             .glassSurface(
                 shape = CircleShape,
                 elevation = if (state) GlassElevation.Accent else GlassElevation.Subtle,
-                solidColor = if (state) colorPalette.accent else inactiveBackgroundColor
+                solidColor = backgroundColor
             )
-            .clickable(onClick = toggleState)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = toggleState
+            )
     ) {
         Image(
             painter = painterResource(icon),

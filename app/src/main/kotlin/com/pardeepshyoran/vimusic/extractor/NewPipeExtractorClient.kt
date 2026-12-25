@@ -175,6 +175,7 @@ object NewPipeExtractorClient {
         val normalizedId = extractYouTubeVideoId(videoId) ?: videoId
         val key = preference.cacheKey(normalizedId)
         ensureInitialized()
+        ResolvedStreamCache.getFresh(normalizedId, preference)?.let { return it }
         return awaitAudioResolution(
             resolutionKey = key,
             videoId = normalizedId,
@@ -191,6 +192,7 @@ object NewPipeExtractorClient {
         val normalizedId = extractYouTubeVideoId(videoId) ?: return null
         val key = preference.cacheKey(normalizedId)
         ensureInitialized()
+        ResolvedStreamCache.getFresh(normalizedId, preference)?.let { return it }
         val task = synchronized(inFlightAudioResolutionsLock) {
             inFlightAudioResolutions[key]
                 ?: if (lock.isLocked) null else audioResolutionTaskLocked(key, normalizedId, preference)
@@ -308,6 +310,7 @@ object NewPipeExtractorClient {
                     if (dnsTarget is NewPipeDnsTarget.Resolved) {
                         lastSuccessfulDnsIndex = dnsTarget.index
                     }
+                    ResolvedStreamCache.put(videoId, preference, result)
                     return result
                 } catch (error: IOException) {
                     recordRetryableFailure(error, dnsTarget)

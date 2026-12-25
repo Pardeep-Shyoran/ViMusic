@@ -6,37 +6,44 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.DatabaseProvider
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.Cache
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.scheduler.Requirements
+import com.pardeepshyoran.vimusic.BuildConfig
 import com.pardeepshyoran.vimusic.enums.AudioCodec
 import com.pardeepshyoran.vimusic.enums.AudioQuality
 import com.pardeepshyoran.vimusic.extractor.AudioStreamPreference
-import com.pardeepshyoran.vimusic.extractor.NewPipeExtractorClient
 import com.pardeepshyoran.vimusic.extractor.extractYouTubeVideoId
 import com.pardeepshyoran.vimusic.utils.NetworkStatus
 import com.pardeepshyoran.vimusic.utils.downloadAudioQualityKey
 import com.pardeepshyoran.vimusic.utils.downloadOnMobileDataKey
+import com.pardeepshyoran.vimusic.utils.exportDownloadsToDeviceKey
 import com.pardeepshyoran.vimusic.utils.preferences
 import com.pardeepshyoran.vimusic.utils.preferredAudioCodecKey
+import com.pardeepshyoran.vimusic.utils.toast
 import java.io.File
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.schabi.newpipe.extractor.stream.DeliveryMethod
 
 data class DownloadSnapshot(
     val id: String,
@@ -46,6 +53,7 @@ data class DownloadSnapshot(
     val contentLength: Long,
     val failureReason: Int,
     val stopReason: Int,
+    val failureMessage: String? = null,
 ) {
     val isCompleted: Boolean get() = state == Download.STATE_COMPLETED
     val isDownloading: Boolean get() = state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING
@@ -54,7 +62,7 @@ data class DownloadSnapshot(
     val isStopped: Boolean get() = state == Download.STATE_STOPPED
 }
 
-private fun Download.toSnapshot(): DownloadSnapshot = DownloadSnapshot(
+private fun Download.toSnapshot(failureMessage: String?): DownloadSnapshot = DownloadSnapshot(
     id = request.id,
     state = state,
     percentDownloaded = percentDownloaded,
@@ -62,6 +70,7 @@ private fun Download.toSnapshot(): DownloadSnapshot = DownloadSnapshot(
     contentLength = contentLength,
     failureReason = failureReason,
     stopReason = stopReason,
+    failureMessage = failureMessage,
 )
 
 private class DownloadDatabaseProvider(context: Context) :
@@ -81,7 +90,8 @@ private class DownloadDatabaseProvider(context: Context) :
 object OfflineDownloadStore {
     private const val TAG = "OfflineDownloadStore"
     private const val DOWNLOADS_DIR_NAME = "downloads"
-    private const val MAX_PARALLEL_DOWNLOADS = 2
+    private const val MAX_PARALLEL_DOWNLOADS = 3
+    private const val FAILURE_TOAST_COOLDOWN_MS = 4_000L
     private const val DOWNLOAD_SCHEME = "vimusic"
     private const val DOWNLOAD_AUTHORITY = "download"
     private const val QUERY_QUALITY = "q"
@@ -114,6 +124,19 @@ object OfflineDownloadStore {
     private val lock = Any()
     private val snapshotExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "offline-download-snapshot").apply { isDaemon = true }
+    }
+    private val exportExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "offline-download-export").apply { isDaemon = true }
+    }
+    private val failureMessages = ConcurrentHashMap<String, String>()
+    private val lastFailureToastMs = AtomicLong(0L)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var streamingCacheRef: Cache? = null
+
+    fun attachStreamingCache(cache: Cache) {
+        streamingCacheRef = cache
     }
 
     @Volatile
@@ -162,15 +185,19 @@ object OfflineDownloadStore {
             downloadManagerInstance?.let { return@synchronized it }
             val appContext = context.applicationContext
             val downloadCache = sharedDownloadCache(appContext)
-            val dataSourceFactory = createDownloadDataSourceFactory(appContext, downloadCache)
             val databaseProvider = sharedDatabaseProvider(appContext)
+            val downloadIndex = DefaultDownloadIndex(databaseProvider)
+            val downloaderFactory = YoutubeChunkedDownloaderFactory(
+                context = appContext,
+                downloadCache = downloadCache,
+                streamingCacheProvider = { streamingCacheRef },
+                upstreamHttpFactory = PlatformTransportFactory.createDownloadHttpDataSourceFactory(appContext),
+            )
 
             val manager = DownloadManager(
                 appContext,
-                databaseProvider,
-                downloadCache,
-                dataSourceFactory,
-                Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS)
+                downloadIndex,
+                downloaderFactory,
             )
                 .apply {
                     maxParallelDownloads = MAX_PARALLEL_DOWNLOADS
@@ -185,8 +212,36 @@ object OfflineDownloadStore {
                             download: Download,
                             finalException: Exception?
                         ) {
-                            if (finalException != null) {
-                                Log.w(TAG, "Download error for ${download.request.id}", finalException)
+                            val id = download.request.id
+                            when {
+                                finalException != null -> {
+                                    val friendly = describeDownloadError(finalException)
+                                    failureMessages[id] = friendly
+                                    if (BuildConfig.DEBUG) {
+                                        Log.w(TAG, "Download error for $id", finalException)
+                                    } else {
+                                        Log.w(TAG, "Download error: ${finalException::class.java.simpleName}")
+                                    }
+                                    maybeToastFailure(appContext, friendly)
+                                }
+
+                                download.state == Download.STATE_COMPLETED -> {
+                                    failureMessages.remove(id)
+                                    maybeAutoExport(
+                                        appContext = appContext,
+                                        downloadCache = downloadCache,
+                                        mediaId = id,
+                                        fallbackTitle = download.request.data
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.toString(Charsets.UTF_8),
+                                    )
+                                }
+
+                                download.state == Download.STATE_DOWNLOADING ||
+                                    download.state == Download.STATE_QUEUED ||
+                                    download.state == Download.STATE_RESTARTING -> {
+                                    failureMessages.remove(id)
+                                }
                             }
                             refreshSnapshot(downloadManager)
                         }
@@ -195,6 +250,7 @@ object OfflineDownloadStore {
                             downloadManager: DownloadManager,
                             download: Download
                         ) {
+                            failureMessages.remove(download.request.id)
                             refreshSnapshot(downloadManager)
                         }
                     })
@@ -218,7 +274,7 @@ object OfflineDownloadStore {
         buildRequirements(context.applicationContext.preferences)
 
     fun buildRequirements(preferences: SharedPreferences): Requirements {
-        val allowMobile = preferences.getBoolean(downloadOnMobileDataKey, false)
+        val allowMobile = preferences.getBoolean(downloadOnMobileDataKey, true)
         return if (allowMobile) {
             Requirements(Requirements.NETWORK)
         } else {
@@ -239,6 +295,74 @@ object OfflineDownloadStore {
     fun totalBytesUsed(context: Context): Long =
         sharedDownloadCache(context).cacheSpace
 
+    fun isWaitingForUnmeteredWifi(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val allowMobile = appContext.preferences.getBoolean(downloadOnMobileDataKey, true)
+        if (allowMobile) return false
+        val cm = appContext.getSystemService<ConnectivityManager>() ?: return false
+        val network = cm.activeNetwork ?: return true
+        val caps = cm.getNetworkCapabilities(network) ?: return true
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun maybeAutoExport(
+        appContext: Context,
+        downloadCache: Cache,
+        mediaId: String,
+        fallbackTitle: String?,
+    ) {
+        if (!appContext.preferences.getBoolean(exportDownloadsToDeviceKey, true)) return
+        exportExecutor.execute {
+            when (val result = DeviceAudioExporter.exportFromCache(appContext, downloadCache, mediaId, fallbackTitle)) {
+                is ExportResult.Exported -> {
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "Exported $mediaId to ${result.location}/${result.fileName}")
+                    }
+                }
+                ExportResult.PermissionRequired -> {
+                    mainHandler.post {
+                        appContext.toast("Enable storage permission in Settings → Cache to save to Music folder")
+                    }
+                }
+                ExportResult.AlreadyExported, is ExportResult.Failed -> Unit
+            }
+        }
+    }
+
+    private fun maybeToastFailure(appContext: Context, message: String) {
+        val now = System.currentTimeMillis()
+        val prev = lastFailureToastMs.get()
+        if (now - prev < FAILURE_TOAST_COOLDOWN_MS) return
+        if (!lastFailureToastMs.compareAndSet(prev, now)) return
+        mainHandler.post {
+            appContext.toast("Download failed: $message")
+        }
+    }
+
+    private fun describeDownloadError(error: Throwable): String {
+        val root = generateSequence(error) { it.cause }.lastOrNull() ?: error
+        return when {
+            error is UnsupportedDownloadStreamException || error is PlayableFormatNotFoundException ->
+                "DASH/HLS stream not supported"
+            root is SocketTimeoutException -> "Connection timed out"
+            root is UnknownHostException -> "No internet connection"
+            error is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ->
+                "HTTP ${error.responseCode} — tap retry"
+            root is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException ->
+                "HTTP ${root.responseCode} — tap retry"
+            error is androidx.media3.datasource.cache.Cache.CacheException ||
+                root is androidx.media3.datasource.cache.Cache.CacheException ->
+                "Cache write error"
+            error is java.io.IOException || root is java.io.IOException ->
+                error.message?.take(48)?.ifBlank { null }
+                    ?: root.message?.take(48)?.ifBlank { null }
+                    ?: "Network error"
+            else ->
+                error.message?.take(48)?.ifBlank { null }
+                    ?: "Download error (${error::class.java.simpleName})"
+        }
+    }
+
     fun refreshSnapshot(downloadManager: DownloadManager) {
         snapshotExecutor.execute {
             val map = LinkedHashMap<String, DownloadSnapshot>()
@@ -246,7 +370,9 @@ object OfflineDownloadStore {
                 downloadManager.downloadIndex.getDownloads().use { cursor ->
                     while (cursor.moveToNext()) {
                         val download = cursor.download
-                        map[download.request.id] = download.toSnapshot()
+                        map[download.request.id] = download.toSnapshot(
+                            failureMessage = failureMessages[download.request.id]
+                        )
                     }
                 }
             }.onFailure {
@@ -256,57 +382,10 @@ object OfflineDownloadStore {
         }
     }
 
-    private fun createDownloadDataSourceFactory(
-        appContext: Context,
-        downloadCache: Cache
-    ): DataSource.Factory {
-        val upstreamHttpFactory = PlatformTransportFactory.createPlaybackHttpDataSourceFactory(appContext)
-        val baseUpstream = DefaultDataSource.Factory(
-            appContext,
-            YoutubeHttpDataSourceFactory(
-                rnParameterEnabled = true,
-                upstreamFactory = upstreamHttpFactory
-            )
-        )
-
-        val resolvingFactory = ResolvingDataSource.Factory(baseUpstream) resolver@{ dataSpec ->
-            val scheme = dataSpec.uri.scheme
-            if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
-                validateYoutubeStreamingUrl(dataSpec.uri.toString())
-                return@resolver dataSpec
-            }
-
-            val rawKey = dataSpec.key ?: dataSpec.uri.toString()
-            val mediaId = extractYouTubeVideoId(rawKey)
-                ?: throw VideoIdMismatchException("Invalid YouTube video ID: $rawKey")
-
-            NewPipeExtractorClient.ensureInitialized(appContext)
-            val preference = parseDownloadPreference(dataSpec.uri, appContext.preferences)
-            val resolved = NewPipeExtractorClient.resolveAudioStream(mediaId, preference)
-            val rawUrl = resolved.audioStream?.takeIf {
-                it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
-            }?.content ?: resolved.videoStream?.takeIf {
-                it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
-            }?.content ?: throw PlayableFormatNotFoundException(
-                "No progressive HTTP downloadable stream for $mediaId"
-            )
-            val playbackUri: Uri = validateYoutubeStreamingUrl(rawUrl).toUri()
-
-            dataSpec.buildUpon()
-                .setUri(playbackUri)
-                .setKey(mediaId)
-                .build()
-        }
-
-        return CacheDataSource.Factory()
-            .setCache(downloadCache)
-            .setUpstreamDataSourceFactory(resolvingFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    }
-
     fun getCurrentPreferenceKeys(): Set<String> = setOf(
         downloadAudioQualityKey,
         preferredAudioCodecKey,
         downloadOnMobileDataKey,
+        exportDownloadsToDeviceKey,
     )
 }

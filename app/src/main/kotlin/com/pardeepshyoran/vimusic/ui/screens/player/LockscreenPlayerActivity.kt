@@ -1,6 +1,7 @@
 package com.pardeepshyoran.vimusic.ui.screens.player
 
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -12,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -24,11 +26,10 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -137,13 +138,18 @@ import com.pardeepshyoran.vimusic.ui.styling.DefaultDarkColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalGlassBackdropProvider
 import com.pardeepshyoran.vimusic.ui.styling.LocalSurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.LocalThemeRippleConfiguration
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.dynamicColorPaletteOf
+import com.pardeepshyoran.vimusic.ui.styling.glassBackdropSource
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropState
 import com.pardeepshyoran.vimusic.ui.styling.rememberThemeRipple
 import com.pardeepshyoran.vimusic.ui.styling.themeRippleConfiguration
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
@@ -200,6 +206,17 @@ class LockscreenPlayerActivity : ComponentActivity() {
     private var binder by mutableStateOf<PlayerService.Binder?>(null)
     private var isServiceBound = false
     private var isUserPresentReceiverRegistered = false
+    private var launchedAtElapsedMs = 0L
+    private val unlockGuardRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            val powerManager = ContextCompat.getSystemService(this, PowerManager::class.java)
+            val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
+            if (powerManager?.isInteractive == true && keyguardManager?.isKeyguardLocked == false) {
+                PipLockscreenCoordinator.setLockscreenPlayerActive(false)
+                finish()
+            }
+        }
+    }
 
     private val userPresentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -220,20 +237,37 @@ class LockscreenPlayerActivity : ComponentActivity() {
         )
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchedAtElapsedMs = SystemClock.elapsedRealtime()
+    }
+
     override fun onResume() {
         super.onResume()
+        ContextCompat.getSystemService(this, NotificationManager::class.java)
+            ?.cancel(PlayerService.LockscreenPlayerNotificationId)
+
+        window.decorView.removeCallbacks(unlockGuardRunnable)
         val powerManager = ContextCompat.getSystemService(this, PowerManager::class.java)
         val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
-        // Only auto-finish if the screen is actually awake AND unlocked (ACTION_SCREEN_OFF can
-        // launch before KeyguardManager.isKeyguardLocked flips to true on some OEM ROMs).
+        // Only auto-finish if the screen is actually awake AND unlocked. Guard briefly when
+        // launched from ACTION_SCREEN_ON / right after creation so OEM keyguard transitions
+        // do not dismiss the player before isKeyguardLocked settles.
         if (powerManager?.isInteractive == true && keyguardManager?.isKeyguardLocked == false) {
-            PipLockscreenCoordinator.setLockscreenPlayerActive(false)
-            finish()
+            val elapsed = SystemClock.elapsedRealtime() - launchedAtElapsedMs
+            if (elapsed < WAKE_UNLOCK_GUARD_MS) {
+                window.decorView.postDelayed(unlockGuardRunnable, WAKE_UNLOCK_GUARD_MS - elapsed)
+            } else {
+                PipLockscreenCoordinator.setLockscreenPlayerActive(false)
+                finish()
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        launchedAtElapsedMs = SystemClock.elapsedRealtime()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -427,6 +461,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        window.decorView.removeCallbacks(unlockGuardRunnable)
         PipLockscreenCoordinator.setLockscreenPlayerActive(false)
         if (isServiceBound) {
             unbindService(serviceConnection)
@@ -437,6 +472,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        window.decorView.removeCallbacks(unlockGuardRunnable)
         PipLockscreenCoordinator.setLockscreenPlayerActive(false)
         if (isUserPresentReceiverRegistered) {
             runCatching { unregisterReceiver(userPresentReceiver) }
@@ -487,6 +523,11 @@ class LockscreenPlayerActivity : ComponentActivity() {
         ColorPaletteName.PureBlack -> PureBlackColorPalette
         ColorPaletteName.Default, ColorPaletteName.Dynamic -> DefaultDarkColorPalette
     }
+
+    companion object {
+        const val EXTRA_FROM_SCREEN_ON = "fromScreenOn"
+        private const val WAKE_UNLOCK_GUARD_MS = 600L
+    }
 }
 
 @Composable
@@ -508,6 +549,9 @@ private fun LockscreenPlayerContent(
     BackHandler(enabled = isShowingQueue) {
         isShowingQueue = false
     }
+
+    val backdropState = rememberGlassBackdropState()
+    val backdropProvider = rememberGlassBackdropProvider(backdropState)
 
     Box(
         modifier = modifier
@@ -532,34 +576,41 @@ private fun LockscreenPlayerContent(
                 }
             }
     ) {
-        if (mediaItem != null) {
-            AsyncImage(
-                model = mediaItem.mediaMetadata.artworkUri.thumbnail(512),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .let {
-                        if (isAtLeastAndroid12) {
-                            it.blur(radius = 28.dp)
-                        } else {
-                            it
-                        }
-                    }
-            )
-        }
-
+        // Record blurred artwork + scrim as backdrop source strictly outside consumer overlays.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.45f else 0.72f),
-                        0.5f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.55f else 0.80f),
-                        1f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.78f else 0.92f)
-                    )
+                .glassBackdropSource(backdropState)
+        ) {
+            if (mediaItem != null) {
+                AsyncImage(
+                    model = mediaItem.mediaMetadata.artworkUri.thumbnail(512),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .let {
+                            if (isAtLeastAndroid12) {
+                                it.blur(radius = 28.dp)
+                            } else {
+                                it
+                            }
+                        }
                 )
-        )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.45f else 0.72f),
+                            0.5f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.55f else 0.80f),
+                            1f to Color.Black.copy(alpha = if (isAtLeastAndroid12) 0.78f else 0.92f)
+                        )
+                    )
+            )
+        }
 
         if (player == null || mediaItem == null) {
             Box(
@@ -693,14 +744,10 @@ private fun LockscreenPlayerContent(
             mutableStateOf<Long?>(null)
         }
 
-        val shouldBePlayingTransition = updateTransition(
-            targetState = shouldBePlaying,
-            label = "lockscreenShouldBePlaying"
-        )
-        val playButtonRadius by shouldBePlayingTransition.animateDp(
-            transitionSpec = { tween(durationMillis = 100, easing = LinearEasing) },
-            label = "lockscreenPlayButtonRadius",
-            targetValueByState = { if (it) 16.dp else 32.dp }
+        val playButtonRadius by animateDpAsState(
+            targetValue = if (shouldBePlaying) 16.dp else 32.dp,
+            animationSpec = PillMotion.CornerSpring,
+            label = "lockscreenPlayButtonRadius"
         )
 
         val isPlaybackError = error != null && player.currentMediaItem?.mediaId == mediaItem.mediaId
@@ -891,7 +938,8 @@ private fun LockscreenPlayerContent(
                             shape = RoundedCornerShape(28.dp),
                             elevation = GlassElevation.Default,
                             solidColor = null,
-                            enabled = glassEnabled
+                            enabled = glassEnabled,
+                            useBackdropBlur = true
                         )
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
@@ -978,80 +1026,82 @@ private fun LockscreenPlayerContent(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(systemBarsPadding)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-        ) {
-            if (isLandscape) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    artworkBlock(
-                        Modifier
-                            .fillMaxHeight()
-                            .weight(1f)
-                            .padding(vertical = 8.dp)
-                    )
-                    controlsBlock(
-                        Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    )
-                }
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    artworkBlock(
-                        Modifier
+        CompositionLocalProvider(LocalGlassBackdropProvider provides backdropProvider) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(systemBarsPadding)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                if (isLandscape) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1.25f)
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    controlsBlock(
-                        Modifier
+                            .weight(1f)
+                    ) {
+                        artworkBlock(
+                            Modifier
+                                .fillMaxHeight()
+                                .weight(1f)
+                                .padding(vertical = 8.dp)
+                        )
+                        controlsBlock(
+                            Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp)
-                    )
+                            .weight(1f)
+                    ) {
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        artworkBlock(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1.25f)
+                        )
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        controlsBlock(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        )
+                    }
                 }
             }
-        }
 
-        AnimatedVisibility(
-            visible = isShowingQueue,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200))
-        ) {
-            LockscreenQueueOverlay(
-                windows = windows,
-                currentMediaItemIndex = mediaItemIndex,
-                shouldBePlaying = shouldBePlaying,
-                onSelectItem = { index ->
-                    if (index in 0 until player.mediaItemCount) {
-                        player.seekToDefaultPosition(index)
-                        if (!shouldBePlaying) {
-                            if (player.playbackState == Player.STATE_IDLE) {
-                                player.prepare()
+            AnimatedVisibility(
+                visible = isShowingQueue,
+                enter = fadeIn(PillMotion.FloatSpring),
+                exit = fadeOut(PillMotion.FloatSpring)
+            ) {
+                LockscreenQueueOverlay(
+                    windows = windows,
+                    currentMediaItemIndex = mediaItemIndex,
+                    shouldBePlaying = shouldBePlaying,
+                    onSelectItem = { index ->
+                        if (index in 0 until player.mediaItemCount) {
+                            player.seekToDefaultPosition(index)
+                            if (!shouldBePlaying) {
+                                if (player.playbackState == Player.STATE_IDLE) {
+                                    player.prepare()
+                                }
+                                player.play()
                             }
-                            player.play()
                         }
-                    }
-                },
-                onDismiss = { isShowingQueue = false }
-            )
+                    },
+                    onDismiss = { isShowingQueue = false }
+                )
+            }
         }
     }
 }
@@ -1127,8 +1177,18 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .animateEnterExit(
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it }
+                    enter = slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = PillMotion.SheetSpring.dampingRatio,
+                            stiffness = PillMotion.SheetSpring.stiffness
+                        )
+                    ) { it },
+                    exit = slideOutVertically(
+                        animationSpec = spring(
+                            dampingRatio = PillMotion.SheetSpring.dampingRatio,
+                            stiffness = PillMotion.SheetSpring.stiffness
+                        )
+                    ) { it }
                 )
                 .fillMaxWidth()
                 .fillMaxHeight(if (isLandscape) 0.85f else 0.68f)
@@ -1136,7 +1196,8 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                     elevation = GlassElevation.Elevated,
                     solidColor = colorPalette.elevatedBackground2,
-                    topEdgeOnly = true
+                    topEdgeOnly = true,
+                    useBackdropBlur = true
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

@@ -1,5 +1,15 @@
 package com.pardeepshyoran.vimusic.ui.screens.settings
 
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.background
@@ -15,10 +25,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.getSystemService
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import com.pardeepshyoran.vimusic.utils.toast
 import com.pardeepshyoran.vimusic.LocalPlayerAwareWindowInsets
 import com.pardeepshyoran.vimusic.enums.ColorPaletteMode
 import com.pardeepshyoran.vimusic.enums.ColorPaletteName
@@ -72,6 +91,43 @@ fun AppearanceSettings() {
         fullScreenLockscreenPlayerKey,
         true
     )
+    val context = LocalContext.current
+    val notificationManager = remember(context) { context.getSystemService<NotificationManager>() }
+    var canDrawOverlays by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(context)
+        )
+    }
+    var canUseFullScreenIntent by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                notificationManager?.canUseFullScreenIntent() == true
+        )
+    }
+    val refreshLockscreenPermissions: () -> Unit = {
+        canDrawOverlays =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(context)
+        canUseFullScreenIntent =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                notificationManager?.canUseFullScreenIntent() == true
+    }
+    val permissionSettingsLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            refreshLockscreenPermissions()
+        }
+    DisposableEffect(context) {
+        val lifecycleOwner = context.findLifecycleOwner()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshLockscreenPermissions()
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        refreshLockscreenPermissions()
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+        }
+    }
     var isShowingPrevButtonCollapsed by rememberPreference(isShowingPrevButtonCollapsedKey, false)
     var horizontalSwipeToClose by rememberPreference(horizontalSwipeToCloseKey, false)
     var playerLayout by rememberPreference(playerLayoutKey, PlayerLayout.New)
@@ -171,6 +227,74 @@ fun AppearanceSettings() {
             onCheckedChange = { fullScreenLockscreenPlayer = it }
         )
 
+        AnimatedVisibility(
+            visible = fullScreenLockscreenPlayer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        ) {
+            Column {
+                val hasOverlay = canDrawOverlays
+                val hasFsi = canUseFullScreenIntent
+                val requiresFsiPrompt =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasFsi
+
+                if (!hasOverlay) {
+                    SettingsEntry(
+                        title = "Allow display over other apps",
+                        text = "Recommended for instant launch when locking the screen",
+                        onClick = {
+                            val packageUri = Uri.parse("package:${context.packageName}")
+                            try {
+                                permissionSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri)
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                try {
+                                    permissionSettingsLauncher.launch(
+                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    context.toast("Couldn't open overlay permission settings")
+                                }
+                            }
+                        }
+                    )
+                }
+
+                if (requiresFsiPrompt) {
+                    SettingsEntry(
+                        title = "Allow full-screen notifications",
+                        text = "Fallback permission to display the player over the lockscreen",
+                        onClick = {
+                            try {
+                                permissionSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                    }
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                try {
+                                    permissionSettingsLauncher.launch(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    context.toast("Couldn't open full-screen notification settings")
+                                }
+                            }
+                        }
+                    )
+                }
+
+                val statusText = when {
+                    hasOverlay && hasFsi -> "Ready (display over other apps & full-screen notifications enabled)"
+                    hasOverlay -> "Ready (display over other apps enabled)"
+                    hasFsi -> "Ready (full-screen notification fallback enabled)"
+                    else -> "Grant either permission above so the lockscreen player can appear when the screen locks"
+                }
+                SettingsDescription(text = statusText)
+            }
+        }
+
         SettingsGroupSpacer()
 
         SettingsEntryGroupText(title = "PLAYER")
@@ -228,4 +352,10 @@ fun AppearanceSettings() {
             onCheckedChange = { horizontalSwipeToRemoveItem = it }
         )
     }
+}
+
+private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findLifecycleOwner()
+    else -> null
 }

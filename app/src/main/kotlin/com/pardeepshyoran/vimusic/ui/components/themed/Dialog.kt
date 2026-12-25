@@ -30,8 +30,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -42,6 +45,7 @@ import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
@@ -62,6 +66,7 @@ import com.pardeepshyoran.vimusic.utils.medium
 import com.pardeepshyoran.vimusic.utils.secondary
 import com.pardeepshyoran.vimusic.utils.semiBold
 import kotlinx.coroutines.delay
+import java.util.function.Consumer
 
 @Composable
 fun TextFieldDialog(
@@ -220,11 +225,30 @@ fun ConfirmationDialog(
 
 @PublishedApi
 @Composable
+internal fun rememberIsCrossWindowBlurEnabled(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val context = LocalContext.current
+    val windowManager = remember(context) { context.getSystemService(WindowManager::class.java) }
+        ?: return false
+    var enabled by remember(windowManager) { mutableStateOf(windowManager.isCrossWindowBlurEnabled) }
+    DisposableEffect(windowManager) {
+        val listener = Consumer<Boolean> { enabled = it }
+        windowManager.addCrossWindowBlurEnabledListener(listener)
+        onDispose {
+            windowManager.removeCrossWindowBlurEnabledListener(listener)
+        }
+    }
+    return enabled
+}
+
+@PublishedApi
+@Composable
 internal fun ApplyDialogWindowBlur() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     val colorPalette = LocalAppearance.current.colorPalette
     val glassEnabled = isGlassSurface
+    val crossWindowBlurEnabled = rememberIsCrossWindowBlurEnabled()
     val blurRadiusPx = with(LocalDensity.current) { 18.dp.roundToPx() }
     val dimAmount = when {
         colorPalette === PureBlackColorPalette -> 0.46f
@@ -232,12 +256,16 @@ internal fun ApplyDialogWindowBlur() {
         else -> 0.24f
     }
 
-    DisposableEffect(window, glassEnabled, blurRadiusPx, dimAmount) {
+    DisposableEffect(window, glassEnabled, crossWindowBlurEnabled, blurRadiusPx, dimAmount) {
         val originalDimAmount = window.attributes.dimAmount
         val attributes = WindowManager.LayoutParams().apply { copyFrom(window.attributes) }
-        if (glassEnabled) {
+        if (glassEnabled && crossWindowBlurEnabled) {
             attributes.flags = attributes.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
             attributes.blurBehindRadius = blurRadiusPx
+            attributes.dimAmount = dimAmount
+        } else if (glassEnabled) {
+            attributes.flags = attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            attributes.blurBehindRadius = 0
             attributes.dimAmount = dimAmount
         } else {
             attributes.flags = attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
@@ -264,6 +292,8 @@ inline fun DefaultDialog(
     crossinline content: @Composable ColumnScope.() -> Unit
 ) {
     val (colorPalette) = LocalAppearance.current
+    val glassEnabled = isGlassSurface
+    val crossWindowBlurEnabled = rememberIsCrossWindowBlurEnabled()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -278,7 +308,8 @@ inline fun DefaultDialog(
                 .glassSurface(
                     shape = RoundedCornerShape(20.dp),
                     elevation = GlassElevation.Elevated,
-                    solidColor = colorPalette.background1
+                    solidColor = colorPalette.background1,
+                    fillAlphaOverride = if (glassEnabled && !crossWindowBlurEnabled) 0.94f else null
                 )
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             content = content
@@ -297,6 +328,8 @@ inline fun <T> ValueSelectorDialog(
     crossinline valueText: (T) -> String = { it.toString() }
 ) {
     val (colorPalette, typography) = LocalAppearance.current
+    val glassEnabled = isGlassSurface
+    val crossWindowBlurEnabled = rememberIsCrossWindowBlurEnabled()
 
     Dialog(onDismissRequest = onDismiss) {
         ApplyDialogWindowBlur()
@@ -307,7 +340,8 @@ inline fun <T> ValueSelectorDialog(
                 .glassSurface(
                     shape = RoundedCornerShape(20.dp),
                     elevation = GlassElevation.Elevated,
-                    solidColor = colorPalette.background1
+                    solidColor = colorPalette.background1,
+                    fillAlphaOverride = if (glassEnabled && !crossWindowBlurEnabled) 0.94f else null
                 )
                 .padding(vertical = 16.dp),
         ) {

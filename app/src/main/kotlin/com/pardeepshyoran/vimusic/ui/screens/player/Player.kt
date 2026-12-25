@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -84,13 +86,18 @@ import com.pardeepshyoran.vimusic.ui.modifiers.onSwipe
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.GlassElevation
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.PureBlackColorPalette
 import com.pardeepshyoran.vimusic.ui.styling.collapsedPlayerProgressBar
 import com.pardeepshyoran.vimusic.ui.styling.elevatedBackground2
 import com.pardeepshyoran.vimusic.ui.styling.elevatedPlayerBarSurface
+import com.pardeepshyoran.vimusic.ui.styling.glassBackdropSource
 import com.pardeepshyoran.vimusic.ui.styling.glassSurface
 import com.pardeepshyoran.vimusic.ui.styling.isGlassSurface
 import com.pardeepshyoran.vimusic.ui.styling.px
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropState
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_PITCH
 import com.pardeepshyoran.vimusic.utils.DEFAULT_PLAYBACK_SPEED
 import com.pardeepshyoran.vimusic.utils.DisposableListener
@@ -209,6 +216,10 @@ fun Player(
     BottomSheet(
         state = layoutState,
         modifier = modifier,
+        collapsedHorizontalPadding = Dimensions.floatingPillHorizontalPadding,
+        collapsedBottomPadding = Dimensions.floatingPillBottomPadding,
+        collapsedCornerRadius = Dimensions.floatingPillCornerRadius,
+        expandedCornerRadius = 12.dp,
         onDismiss = {
             binder.stopRadio()
             binder.player.clearMediaItems()
@@ -221,12 +232,11 @@ fun Player(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontalBottomPaddingValues)
-                    .padding(horizontal = Dimensions.floatingPillHorizontalPadding)
-                    .padding(bottom = Dimensions.floatingPillBottomPadding)
                     .let {
                         if (horizontalSwipeToClose) {
                             it.onSwipe(
                                 animateOffset = true,
+                                animationSpec = PillMotion.FloatSpring,
                                 onSwipeOut = { animationJob ->
                                     animationJob.join()
                                     binder.stopRadio()
@@ -243,7 +253,7 @@ fun Player(
                         elevation = GlassElevation.Elevated,
                         solidColor = colorPalette.background1,
                         topEdgeOnly = false,
-                        fillAlphaOverride = if (colorPalette === PureBlackColorPalette) 0.92f else 0.90f
+                        useBackdropBlur = true
                     )
                     .drawBehind {
                         val progressFraction = (positionAndDuration.first.toFloat() / positionAndDuration.second.absoluteValue)
@@ -451,10 +461,30 @@ fun Player(
             )
         }
 
+        val queueBackdropState = rememberGlassBackdropState()
+        val queueBackdropProvider = rememberGlassBackdropProvider(queueBackdropState)
+        val queueBlurProgress = playerBottomSheetState.progress
+        val queueBlurRadius = if (isAtLeastAndroid12 && isGlassSurface && queueBlurProgress > 0f) {
+            28.dp * queueBlurProgress
+        } else {
+            0.dp
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(shape)
+                .glassBackdropSource(queueBackdropState)
+                .let { mod ->
+                    if (queueBlurRadius > 0.5.dp) {
+                        mod.blur(
+                            radius = queueBlurRadius,
+                            edgeTreatment = BlurredEdgeTreatment.Rectangle
+                        )
+                    } else {
+                        mod
+                    }
+                }
                 .let { mod ->
                     if (useAmbientBackdrop) {
                         mod.background(colorPalette.background0)
@@ -560,75 +590,79 @@ fun Player(
             }
         }
 
-        Queue(
-            layoutState = playerBottomSheetState,
-            shape = shape,
-            backgroundColorProvider = { colorPalette.elevatedBackground2 },
-            beforeContent = {
-                if (playerLayout == PlayerLayout.New) {
-                    IconButton(
-                        icon = R.drawable.infinite,
-                        color = if (trackLoopEnabled) colorPalette.text else colorPalette.textDisabled,
-                        onClick = { trackLoopEnabled = !trackLoopEnabled },
-                        contentDescription = "Repeat track",
-                        modifier = Modifier
-                            .padding(vertical = 8.dp)
-                            .size(20.dp)
-                    )
-                } else {
-                    Spacer(modifier = Modifier.width(20.dp))
-                }
-            },
-            afterContent = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isPlaybackModified(playbackSpeed, playbackPitch, volumeBoost)) {
-                        BasicText(
-                            text = formatPlaybackBadgeText(playbackSpeed, playbackPitch, volumeBoost),
-                            style = typography.xxs.medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        CompositionLocalProvider(
+            LocalGlassBackdropProvider provides queueBackdropProvider
+        ) {
+            Queue(
+                layoutState = playerBottomSheetState,
+                shape = shape,
+                backgroundColorProvider = { colorPalette.elevatedBackground2 },
+                beforeContent = {
+                    if (playerLayout == PlayerLayout.New) {
+                        IconButton(
+                            icon = R.drawable.infinite,
+                            color = if (trackLoopEnabled) colorPalette.text else colorPalette.textDisabled,
+                            onClick = { trackLoopEnabled = !trackLoopEnabled },
+                            contentDescription = "Repeat track",
                             modifier = Modifier
-                                .widthIn(max = 96.dp)
-                                .glassSurface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    elevation = GlassElevation.Subtle,
-                                    solidColor = colorPalette.elevatedPlayerBarSurface
-                                )
-                                .clickable { isShowingPlaybackSettingsDialog = true }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(vertical = 8.dp)
+                                .size(20.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(20.dp))
+                    }
+                },
+                afterContent = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isPlaybackModified(playbackSpeed, playbackPitch, volumeBoost)) {
+                            BasicText(
+                                text = formatPlaybackBadgeText(playbackSpeed, playbackPitch, volumeBoost),
+                                style = typography.xxs.medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 96.dp)
+                                    .glassSurface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        elevation = GlassElevation.Subtle,
+                                        solidColor = colorPalette.elevatedPlayerBarSurface
+                                    )
+                                    .clickable { isShowingPlaybackSettingsDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        IconButton(
+                            icon = R.drawable.ellipsis_horizontal,
+                            color = colorPalette.text,
+                            onClick = {
+                                menuState.display {
+                                    PlayerMenu(
+                                        onDismiss = menuState::hide,
+                                        mediaItem = mediaItem,
+                                        binder = binder,
+                                        onShowLyrics = { isShowingLyricsDialog = true },
+                                        onShowPlaybackSettings = { isShowingPlaybackSettingsDialog = true },
+                                        onShowSleepTimer = { isShowingSleepTimerDialog = true },
+                                        onShowEqualizer = { isShowingEqualizerDialog = true },
+                                        onEnterPipMode = onEnterPipMode
+                                    )
+                                }
+                            },
+                            contentDescription = "More options",
+                            modifier = Modifier
+                                .padding(vertical = 8.dp)
+                                .size(20.dp)
                         )
                     }
-
-                    IconButton(
-                        icon = R.drawable.ellipsis_horizontal,
-                        color = colorPalette.text,
-                        onClick = {
-                            menuState.display {
-                                PlayerMenu(
-                                    onDismiss = menuState::hide,
-                                    mediaItem = mediaItem,
-                                    binder = binder,
-                                    onShowLyrics = { isShowingLyricsDialog = true },
-                                    onShowPlaybackSettings = { isShowingPlaybackSettingsDialog = true },
-                                    onShowSleepTimer = { isShowingSleepTimerDialog = true },
-                                    onShowEqualizer = { isShowingEqualizerDialog = true },
-                                    onEnterPipMode = onEnterPipMode
-                                )
-                            }
-                        },
-                        contentDescription = "More options",
-                        modifier = Modifier
-                            .padding(vertical = 8.dp)
-                            .size(20.dp)
-                    )
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-        )
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+            )
+        }
 
         if (isShowingLyricsDialog) {
             LyricsDialog(

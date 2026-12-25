@@ -102,11 +102,16 @@ import com.pardeepshyoran.vimusic.ui.screens.searchResultRoute
 import com.pardeepshyoran.vimusic.ui.styling.Appearance
 import com.pardeepshyoran.vimusic.ui.styling.Dimensions
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
+import com.pardeepshyoran.vimusic.ui.styling.LocalGlassBackdropProvider
 import com.pardeepshyoran.vimusic.ui.styling.LocalSurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.LocalThemeRippleConfiguration
+import com.pardeepshyoran.vimusic.ui.styling.PillMotion
 import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
 import com.pardeepshyoran.vimusic.ui.styling.colorPaletteOf
 import com.pardeepshyoran.vimusic.ui.styling.dynamicColorPaletteOf
+import com.pardeepshyoran.vimusic.ui.styling.glassBackdropSource
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropProvider
+import com.pardeepshyoran.vimusic.ui.styling.rememberGlassBackdropState
 import com.pardeepshyoran.vimusic.ui.styling.rememberThemeRipple
 import com.pardeepshyoran.vimusic.ui.styling.themeRippleConfiguration
 import com.pardeepshyoran.vimusic.ui.styling.typographyOf
@@ -601,24 +606,37 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                         )
                     } else {
                         saveableStateHolder.SaveableStateProvider("main") {
+                            val rootBackdropState = rememberGlassBackdropState()
+                            val rootBackdropProvider = rememberGlassBackdropProvider(rootBackdropState)
+
                             Box(modifier = Modifier.fillMaxSize()) {
-                                HomeScreen(
-                                    onPlaylistUrl = { url ->
-                                        parseSafeDeepLinkIntent(url)?.let(::handleDeepLinkIntent)
-                                    }
-                                )
-
-                                Player(
-                                    layoutState = playerBottomSheetState,
+                                Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                )
+                                        .fillMaxSize()
+                                        .glassBackdropSource(rootBackdropState)
+                                ) {
+                                    HomeScreen(
+                                        onPlaylistUrl = { url ->
+                                            parseSafeDeepLinkIntent(url)?.let(::handleDeepLinkIntent)
+                                        }
+                                    )
+                                }
 
-                                BottomSheetMenu(
-                                    state = LocalMenuState.current,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                )
+                                CompositionLocalProvider(
+                                    LocalGlassBackdropProvider provides rootBackdropProvider
+                                ) {
+                                    Player(
+                                        layoutState = playerBottomSheetState,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                    )
+
+                                    BottomSheetMenu(
+                                        state = LocalMenuState.current,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                    )
+                                }
                             }
                         }
                     }
@@ -678,9 +696,9 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                         if (playerBottomSheetState.isDismissed) {
                             if (launchedFromNotification) {
                                 intent?.replaceExtras(Bundle())
-                                playerBottomSheetState.expand(tween(700))
+                                playerBottomSheetState.expand(PillMotion.SheetSpring)
                             } else {
-                                playerBottomSheetState.collapse(tween(700))
+                                playerBottomSheetState.collapse(PillMotion.SheetSpring)
                             }
                         }
                     }
@@ -689,9 +707,9 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem != null) {
                                 if (mediaItem.mediaMetadata.extras?.getBoolean("isFromPersistentQueue") != true) {
-                                    playerBottomSheetState.expand(tween(500))
+                                    playerBottomSheetState.expand(PillMotion.SheetSpring)
                                 } else {
-                                    playerBottomSheetState.collapse(tween(700))
+                                    playerBottomSheetState.collapse(PillMotion.SheetSpring)
                                 }
                             }
                         }
