@@ -1,0 +1,5 @@
+* Fixed main player and queue sheets shifting or overlapping the mini-player after screen off
+* Fixed full-screen lockscreen player launching with overlay and full-screen notification fallback
+* Removed 15s timeout and silent suppression on lockscreen notifications
+* Added notification and Lockscreen player channel checks in Appearance settings
+* Updated lockscreen player with safe cutout insets, live metadata updates, and auto-PiP race guards
