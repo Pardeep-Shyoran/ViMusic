@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +71,9 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -143,8 +146,10 @@ import com.pardeepshyoran.vimusic.utils.useSystemFontKey
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -242,6 +247,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
 
     private val pipModeChangedListener = Consumer<PictureInPictureModeChangedInfo> { info ->
         isInPipMode = info.isInPictureInPictureMode
+        isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
         if (!info.isInPictureInPictureMode) {
             ensureServiceBound()
             updatePipParams()
@@ -251,25 +257,27 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     private val screenLockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF, ACTION_SCREEN_LOCK_SUPPRESS_PIP -> {
+                Intent.ACTION_SCREEN_OFF -> {
                     isDeviceLockedOrOff = true
                     updatePipParams()
-                    if (isInPipMode) {
-                        runCatching { moveTaskToBack(true) }
-                            .onFailure { Log.w("MainActivity", "Failed to move PiP task to back on lock", it) }
-                    }
+                }
+                ACTION_SCREEN_LOCK_SUPPRESS_PIP -> {
+                    isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
+                    updatePipParams()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     val locked = isKeyguardLockedNow()
                     isDeviceLockedOrOff = locked
                     if (!locked) {
                         PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                        ensureServiceBound()
                     }
                     updatePipParams()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     isDeviceLockedOrOff = false
                     PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                    ensureServiceBound()
                     updatePipParams()
                 }
             }
@@ -307,6 +315,15 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         updatePipParams()
     }
 
+    override fun onResume() {
+        super.onResume()
+        isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
+        if (!isDeviceLockedOrOff) {
+            PipLockscreenCoordinator.clearLockscreenLaunchPending()
+        }
+        updatePipParams()
+    }
+
     private fun ensureServiceBound() {
         if (!isServiceBound) {
             isServiceBound = bindService(
@@ -328,6 +345,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
     }
 
     private fun isAutoPipAllowedNow(): Boolean {
+        PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired()
         val player = binder?.player
         return shouldAutoEnterPip(
             PipEligibilityInput(
@@ -384,6 +402,16 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         isDeviceLockedOrOff = !isScreenInteractiveNow() || isKeyguardLockedNow()
+
+        if (supportsPip) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    PipLockscreenCoordinator.lockStateRevision.collect {
+                        updatePipParams()
+                    }
+                }
+            }
+        }
 
         val launchedFromNotification = intent?.extras?.getBoolean("expandPlayerBottomSheet") == true
 
@@ -566,15 +594,32 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                 val windowsInsets = WindowInsets.systemBars
                 val bottomDp = with(density) { windowsInsets.getBottom(density).toDp() }
 
+                val validBoundsCache = remember {
+                    object {
+                        var expandedBound = 0.dp
+                        var bottomDp = bottomDp
+                    }
+                }
+                if (!isInPipMode && maxHeight > 0.dp) {
+                    validBoundsCache.expandedBound = maxHeight
+                    validBoundsCache.bottomDp = bottomDp
+                }
+                val effectiveExpandedBound = if (validBoundsCache.expandedBound > 0.dp) {
+                    validBoundsCache.expandedBound
+                } else {
+                    maxHeight
+                }
+                val effectiveBottomDp = validBoundsCache.bottomDp
+
                 val playerBottomSheetState = rememberBottomSheetState(
                     dismissedBound = 0.dp,
-                    collapsedBound = Dimensions.collapsedPlayer + bottomDp + Dimensions.floatingPillBottomPadding,
-                    expandedBound = maxHeight,
+                    collapsedBound = Dimensions.collapsedPlayer + effectiveBottomDp + Dimensions.floatingPillBottomPadding,
+                    expandedBound = effectiveExpandedBound,
                 )
 
-                val playerAwareWindowInsets by remember(bottomDp, playerBottomSheetState.value) {
+                val playerAwareWindowInsets by remember(effectiveBottomDp, playerBottomSheetState, windowsInsets) {
                     derivedStateOf {
-                        val bottom = playerBottomSheetState.value.coerceIn(bottomDp, playerBottomSheetState.collapsedBound)
+                        val bottom = playerBottomSheetState.value.coerceIn(effectiveBottomDp, playerBottomSheetState.collapsedBound)
 
                         windowsInsets
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
@@ -597,12 +642,42 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                 ) {
                     val isLockscreenActive by PipLockscreenCoordinator.isLockscreenPlayerActive.collectAsState()
                     if (isInPipMode) {
+                        val isPipSuppressed = !shouldShowPipContent(
+                            isDeviceLocked = isDeviceLockedOrOff,
+                            isLockscreenPlayerActive = isLockscreenActive
+                        )
+                        LaunchedEffect(isPipSuppressed) {
+                            if (!isPipSuppressed) return@LaunchedEffect
+                            var unlockedTicks = 0
+                            while (isActive) {
+                                val lockedNow = !isScreenInteractiveNow() || isKeyguardLockedNow()
+                                if (lockedNow) {
+                                    unlockedTicks = 0
+                                } else {
+                                    if (isDeviceLockedOrOff) {
+                                        isDeviceLockedOrOff = false
+                                        PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                                        ensureServiceBound()
+                                        updatePipParams()
+                                    }
+                                    if (!PipLockscreenCoordinator.isLockscreenPlayerActive.value) {
+                                        break
+                                    }
+                                    unlockedTicks++
+                                    if (unlockedTicks >= 3) {
+                                        PipLockscreenCoordinator.clearLockscreenLaunchPending()
+                                        PipLockscreenCoordinator.setLockscreenPlayerActive(false)
+                                        ensureServiceBound()
+                                        updatePipParams()
+                                        break
+                                    }
+                                }
+                                delay(250L)
+                            }
+                        }
                         PipPlayer(
                             binder = binder,
-                            isSuppressed = !shouldShowPipContent(
-                                isDeviceLocked = isDeviceLockedOrOff,
-                                isLockscreenPlayerActive = isLockscreenActive
-                            )
+                            isSuppressed = isPipSuppressed
                         )
                     } else {
                         saveableStateHolder.SaveableStateProvider("main") {
@@ -642,8 +717,7 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
                     }
                 }
 
-                val lockStateRevision by PipLockscreenCoordinator.lockStateRevision.collectAsState()
-                DisposableEffect(binder?.player, lockStateRevision) {
+                DisposableEffect(binder?.player) {
                     if (!supportsPip) {
                         return@DisposableEffect onDispose { }
                     }
@@ -877,12 +951,20 @@ class MainActivity : ComponentActivity(), PersistMapOwner {
         }
     }
 
+    override fun onPause() {
+        if (!isScreenInteractiveNow() ||
+            isKeyguardLockedNow() ||
+            PipLockscreenCoordinator.isLockscreenLaunchPending.value ||
+            PipLockscreenCoordinator.isLockscreenPlayerActive.value
+        ) {
+            updatePipParams()
+        }
+        super.onPause()
+    }
+
     override fun onStop() {
-        // Keep PlayerService bound while PiP is visible so RemoteActions remain responsive.
-        val stayingBoundForPip = isInPipMode &&
-            !isFinishing &&
-            !isDeviceLockedOrOff &&
-            !PipLockscreenCoordinator.isLockscreenPlayerActive.value
+        // Keep PlayerService bound while PiP is alive so RemoteActions and state survive lock/unlock.
+        val stayingBoundForPip = isInPipMode && !isFinishing
         if (!stayingBoundForPip && isServiceBound) {
             unbindService(serviceConnection)
             isServiceBound = false

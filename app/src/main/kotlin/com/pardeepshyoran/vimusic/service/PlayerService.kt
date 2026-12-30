@@ -1286,8 +1286,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                                     launchLockscreenPlayer(context, fromScreenOn = true)
                                 } else if (!isLocked || !player.shouldBePlaying || player.currentMediaItem == null) {
                                     lockscreenLaunchMissedOnScreenOff = false
-                                    if (!player.shouldBePlaying || player.currentMediaItem == null) {
-                                        cancelLockscreenPlayerNotification()
+                                    cancelLockscreenPlayerNotification()
+                                    if (!isLocked) {
+                                        PipLockscreenCoordinator.clearLockscreenLaunchPending()
                                     }
                                 }
                             }
@@ -1320,8 +1321,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             putExtra(LockscreenPlayerActivity.EXTRA_FROM_SCREEN_ON, fromScreenOn)
         }
 
-        // Path A: Direct startActivity when allowed (API < 29, overlay permission, or foreground process).
-        if (canStartLockscreenDirectly()) {
+        // Path A (reliable): Direct startActivity on API < 29 or with overlay permission.
+        val reliable = canStartLockscreenReliably()
+        if (reliable) {
             PipLockscreenCoordinator.markLockscreenLaunchPending()
             try {
                 context.startActivity(lockscreenIntent)
@@ -1333,9 +1335,30 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             }
         }
 
-        // Path B: Silent high-importance full-screen intent notification fallback.
+        // Path A (best-effort): Attempt startActivity while foreground, but DO NOT return early
+        // or cancel the FSI notification—Android 10-16 BAL can silently drop the launch on screen-off.
+        val fgAttempt = !reliable && canStartLockscreenForegroundAttempt()
+        var directAttemptDispatched = false
+        if (fgAttempt) {
+            PipLockscreenCoordinator.markLockscreenLaunchPending()
+            try {
+                context.startActivity(lockscreenIntent)
+                directAttemptDispatched = true
+            } catch (error: Throwable) {
+                Log.w(TAG, "Best-effort foreground lockscreen launch failed; trying full-screen intent", error)
+            }
+        }
+
+        // Path B: High-importance full-screen intent notification (channel itself has no sound/lights/vibration).
         val manager = notificationManager
-        if (canUseFullScreenIntent() && manager != null && manager.areNotificationsEnabled()) {
+        val fsi = canUseFullScreenIntent()
+        val notifEnabled = manager?.areNotificationsEnabled() == true
+        val channelHigh = manager != null && isLockscreenChannelHighImportance(manager)
+        if (fsi && manager != null && notifEnabled && channelHigh) {
+            if (!fromScreenOn) {
+                manager.cancel(LockscreenPlayerNotificationId)
+            }
+
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (isAtLeastAndroid6) PendingIntent.FLAG_IMMUTABLE else 0
             val pendingIntent = PendingIntent.getActivity(
@@ -1361,11 +1384,9 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_EVENT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setSilent(true)
-                .setOnlyAlertOnce(true)
+                .setOnlyAlertOnce(false)
                 .setAutoCancel(true)
                 .setOngoing(false)
-                .setTimeoutAfter(15_000L)
                 .setContentIntent(pendingIntent)
                 .setFullScreenIntent(pendingIntent, true)
                 .build()
@@ -1383,14 +1404,14 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
             }
         }
 
-        PipLockscreenCoordinator.clearLockscreenLaunchPending()
-        lockscreenLaunchMissedOnScreenOff = !fromScreenOn
-        if (BuildConfig.DEBUG) {
-            Log.d(
-                TAG,
-                "Unable to launch lockscreen player (direct=${canStartLockscreenDirectly()}, fsi=${canUseFullScreenIntent()}, fromScreenOn=$fromScreenOn)"
-            )
+        if (!directAttemptDispatched) {
+            PipLockscreenCoordinator.clearLockscreenLaunchPending()
         }
+        lockscreenLaunchMissedOnScreenOff = !fromScreenOn
+        Log.w(
+            TAG,
+            "Unable to launch lockscreen player reliably (reliable=$reliable, fgAttempt=$fgAttempt, fsi=$fsi, notifEnabled=$notifEnabled, channelHigh=$channelHigh, fromScreenOn=$fromScreenOn)"
+        )
     }
 
     private fun cancelLockscreenPlayerNotification() {
@@ -1412,14 +1433,24 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         }
     }
 
-    private fun canStartLockscreenDirectly(): Boolean {
+    private fun canStartLockscreenReliably(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
-        if (Settings.canDrawOverlays(this)) return true
+        return Settings.canDrawOverlays(this)
+    }
+
+    private fun canStartLockscreenForegroundAttempt(): Boolean {
         val activityManager = getSystemService<ActivityManager>() ?: return false
         val appProcess = activityManager.runningAppProcesses
             ?.firstOrNull { it.pid == Process.myPid() }
             ?: return false
         return appProcess.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun isLockscreenChannelHighImportance(manager: NotificationManager): Boolean {
+        if (!isAtLeastAndroid8) return true
+        return manager.getNotificationChannel(LockscreenPlayerNotificationChannelId)
+            ?.let { it.importance >= NotificationManager.IMPORTANCE_HIGH }
+            ?: true
     }
 
     private fun canUseFullScreenIntent(): Boolean {
@@ -2185,7 +2216,7 @@ class PlayerService : InvincibleService(), Player.Listener, PlaybackStatsListene
         private const val SleepTimerNotificationChannelId = "sleep_timer_channel_id"
 
         internal const val LockscreenPlayerNotificationId = 1003
-        private const val LockscreenPlayerNotificationChannelId = "lockscreen_player_channel_id"
+        internal const val LockscreenPlayerNotificationChannelId = "lockscreen_player_channel_id"
 
         private const val MaxPersistedQueueItems = 500
         private const val MaxPersistedQueueRadius = MaxPersistedQueueItems / 2

@@ -45,6 +45,7 @@ import com.pardeepshyoran.vimusic.enums.PlayerLayout
 import com.pardeepshyoran.vimusic.enums.SeekBarStyle
 import com.pardeepshyoran.vimusic.enums.ThumbnailRoundness
 import com.pardeepshyoran.vimusic.enums.WavySeekBarQuality
+import com.pardeepshyoran.vimusic.service.PlayerService
 import com.pardeepshyoran.vimusic.ui.components.themed.Header
 import com.pardeepshyoran.vimusic.ui.styling.LocalAppearance
 import com.pardeepshyoran.vimusic.ui.styling.SurfaceStyle
@@ -104,12 +105,31 @@ fun AppearanceSettings() {
                 notificationManager?.canUseFullScreenIntent() == true
         )
     }
+    var notificationsEnabled by remember {
+        mutableStateOf(notificationManager?.areNotificationsEnabled() != false)
+    }
+    var isLockscreenChannelHigh by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                (notificationManager
+                    ?.getNotificationChannel(PlayerService.LockscreenPlayerNotificationChannelId)
+                    ?.let { it.importance >= NotificationManager.IMPORTANCE_HIGH }
+                    ?: true)
+        )
+    }
     val refreshLockscreenPermissions: () -> Unit = {
         canDrawOverlays =
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(context)
         canUseFullScreenIntent =
             Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
                 notificationManager?.canUseFullScreenIntent() == true
+        notificationsEnabled = notificationManager?.areNotificationsEnabled() != false
+        isLockscreenChannelHigh =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                (notificationManager
+                    ?.getNotificationChannel(PlayerService.LockscreenPlayerNotificationChannelId)
+                    ?.let { it.importance >= NotificationManager.IMPORTANCE_HIGH }
+                    ?: true)
     }
     val permissionSettingsLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -285,11 +305,78 @@ fun AppearanceSettings() {
                     )
                 }
 
+                if (!notificationsEnabled) {
+                    SettingsEntry(
+                        title = "Allow notifications",
+                        text = "Required for the full-screen lockscreen notification fallback",
+                        onClick = {
+                            try {
+                                permissionSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                context.toast("Couldn't open notification settings")
+                            }
+                        }
+                    )
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    notificationsEnabled &&
+                    !isLockscreenChannelHigh
+                ) {
+                    SettingsEntry(
+                        title = "Set Lockscreen player channel to High",
+                        text = "Required so Android can show the player over the lockscreen",
+                        onClick = {
+                            try {
+                                permissionSettingsLauncher.launch(
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        putExtra(
+                                            Settings.EXTRA_CHANNEL_ID,
+                                            PlayerService.LockscreenPlayerNotificationChannelId
+                                        )
+                                    }
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                try {
+                                    permissionSettingsLauncher.launch(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    context.toast("Couldn't open notification channel settings")
+                                }
+                            }
+                        }
+                    )
+                }
+
+                val fsiFallbackReady = hasFsi && notificationsEnabled && isLockscreenChannelHigh
+                val missingFsiParts = buildList {
+                    if (!notificationsEnabled) add("notifications")
+                    if (notificationsEnabled && !isLockscreenChannelHigh) add("High channel importance")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasFsi) {
+                        add("full-screen notifications")
+                    }
+                }
                 val statusText = when {
-                    hasOverlay && hasFsi -> "Ready (display over other apps & full-screen notifications enabled)"
-                    hasOverlay -> "Ready (display over other apps enabled)"
-                    hasFsi -> "Ready (full-screen notification fallback enabled)"
-                    else -> "Grant either permission above so the lockscreen player can appear when the screen locks"
+                    hasOverlay && fsiFallbackReady ->
+                        "Ready (display over other apps & full-screen notifications enabled)"
+                    hasOverlay && missingFsiParts.isNotEmpty() ->
+                        "Ready (display over other apps enabled; fallback missing ${missingFsiParts.joinToString(", ")})"
+                    fsiFallbackReady ->
+                        "Ready (full-screen notification fallback enabled)"
+                    hasOverlay ->
+                        "Ready (display over other apps enabled)"
+                    missingFsiParts.isNotEmpty() ->
+                        "Grant display over other apps, or enable ${missingFsiParts.joinToString(", ")} so the lockscreen player can appear when the screen locks"
+                    else ->
+                        "Grant either permission above so the lockscreen player can appear when the screen locks"
                 }
                 SettingsDescription(text = statusText)
             }

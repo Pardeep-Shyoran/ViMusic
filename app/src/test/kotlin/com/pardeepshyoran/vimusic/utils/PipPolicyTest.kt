@@ -84,4 +84,65 @@ class PipPolicyTest {
         PipLockscreenCoordinator.clearLockscreenLaunchPending()
         assertFalse(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
     }
+
+    @Test
+    fun `isLockscreenLaunchPendingActive enforces TTL and clock bounds`() {
+        assertFalse(isLockscreenLaunchPendingActive(pending = false, markedAtMs = 1_000L, nowMs = 1_000L))
+        assertTrue(isLockscreenLaunchPendingActive(pending = true, markedAtMs = 1_000L, nowMs = 1_000L))
+        assertTrue(
+            isLockscreenLaunchPendingActive(
+                pending = true,
+                markedAtMs = 1_000L,
+                nowMs = 1_000L + LOCKSCREEN_LAUNCH_PENDING_TTL_MS - 1L
+            )
+        )
+        assertFalse(
+            isLockscreenLaunchPendingActive(
+                pending = true,
+                markedAtMs = 1_000L,
+                nowMs = 1_000L + LOCKSCREEN_LAUNCH_PENDING_TTL_MS
+            )
+        )
+        assertFalse(isLockscreenLaunchPendingActive(pending = true, markedAtMs = 1_000L, nowMs = 999L))
+    }
+
+    @Test
+    fun `PipLockscreenCoordinator clearLockscreenLaunchPendingIfExpired keeps fresh and clears expired`() {
+        PipLockscreenCoordinator.markLockscreenLaunchPending(nowMs = 5_000L)
+        assertTrue(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
+        assertEquals(1L, PipLockscreenCoordinator.lockStateRevision.value)
+
+        // Fresh pending flag remains active without bumping revision.
+        assertFalse(PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired(nowMs = 14_999L))
+        assertTrue(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
+        assertEquals(1L, PipLockscreenCoordinator.lockStateRevision.value)
+
+        // Expired pending flag clears and bumps revision.
+        assertTrue(PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired(nowMs = 15_000L))
+        assertFalse(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
+        assertEquals(2L, PipLockscreenCoordinator.lockStateRevision.value)
+
+        // Subsequent checks are no-ops.
+        assertFalse(PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired(nowMs = 20_000L))
+        assertEquals(2L, PipLockscreenCoordinator.lockStateRevision.value)
+    }
+
+    @Test
+    fun `PipLockscreenCoordinator setLockscreenPlayerActive clears pending timestamp and resetForTest clears all`() {
+        PipLockscreenCoordinator.markLockscreenLaunchPending(nowMs = 1_000L)
+        PipLockscreenCoordinator.setLockscreenPlayerActive(true)
+        assertTrue(PipLockscreenCoordinator.isLockscreenPlayerActive.value)
+        assertFalse(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
+        val revAfterActive = PipLockscreenCoordinator.lockStateRevision.value
+
+        assertFalse(PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired(nowMs = 99_999L))
+        assertEquals(revAfterActive, PipLockscreenCoordinator.lockStateRevision.value)
+
+        PipLockscreenCoordinator.markLockscreenLaunchPending(nowMs = 2_000L)
+        PipLockscreenCoordinator.resetForTest()
+        assertFalse(PipLockscreenCoordinator.isLockscreenPlayerActive.value)
+        assertFalse(PipLockscreenCoordinator.isLockscreenLaunchPending.value)
+        assertEquals(0L, PipLockscreenCoordinator.lockStateRevision.value)
+        assertFalse(PipLockscreenCoordinator.clearLockscreenLaunchPendingIfExpired(nowMs = 99_999L))
+    }
 }

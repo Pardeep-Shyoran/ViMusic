@@ -62,7 +62,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -101,6 +101,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -229,6 +230,7 @@ class LockscreenPlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        launchedAtElapsedMs = SystemClock.elapsedRealtime()
         PipLockscreenCoordinator.setLockscreenPlayerActive(true)
         isServiceBound = bindService(
             intent<PlayerService>(),
@@ -257,11 +259,14 @@ class LockscreenPlayerActivity : ComponentActivity() {
         if (powerManager?.isInteractive == true && keyguardManager?.isKeyguardLocked == false) {
             val elapsed = SystemClock.elapsedRealtime() - launchedAtElapsedMs
             if (elapsed < WAKE_UNLOCK_GUARD_MS) {
+                PipLockscreenCoordinator.setLockscreenPlayerActive(true)
                 window.decorView.postDelayed(unlockGuardRunnable, WAKE_UNLOCK_GUARD_MS - elapsed)
             } else {
                 PipLockscreenCoordinator.setLockscreenPlayerActive(false)
                 finish()
             }
+        } else {
+            PipLockscreenCoordinator.setLockscreenPlayerActive(true)
         }
     }
 
@@ -364,6 +369,10 @@ class LockscreenPlayerActivity : ComponentActivity() {
                     object : Player.Listener {
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                             currentMediaItem = mediaItem
+                        }
+
+                        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                            currentMediaItem = player.currentMediaItem
                         }
 
                         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -540,7 +549,7 @@ private fun LockscreenPlayerContent(
     modifier: Modifier = Modifier
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
-    val systemBarsPadding = WindowInsets.systemBars.asPaddingValues()
+    val systemBarsPadding = WindowInsets.safeDrawing.asPaddingValues()
 
     var isShowingQueue by rememberSaveable {
         mutableStateOf(false)
@@ -1146,7 +1155,7 @@ private fun AnimatedVisibilityScope.LockscreenQueueOverlay(
     onDismiss: () -> Unit
 ) {
     val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
-    val horizontalBottomPadding = WindowInsets.systemBars
+    val horizontalBottomPadding = WindowInsets.safeDrawing
         .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
         .asPaddingValues()
     val thumbnailSizeDp = Dimensions.thumbnails.song
